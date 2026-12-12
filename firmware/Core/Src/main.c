@@ -11,25 +11,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include "platform_bus.h"
+#include "devices.h"
+#include "heliostat_app.h"
 /* USER CODE END Includes */
 
 /* USER CODE BEGIN PD */
-#define MPU6050_ADDR        (0x68 << 1)
-#define MPU6050_REG_WHOAMI  0x75
-#define MPU6050_REG_PWR1    0x6B
-#define MPU6050_REG_ACCEL   0x3B
-
-/*
- * I2C diagnostic switch:
- *  1 = read registers as Transmit(reg) + STOP, then Receive (no repeated START)
- *  0 = original HAL_I2C_Mem_Read (repeated START via SOFTEND/TC)
- * Wokwi's STM32C031 I2C model stalls after the register byte in Mem_Read.
- */
-#define MPU_SPLIT_READ      1
-
 #define JOURNAL_SIZE        16
-#define SERVO_MIN_US        500U
-#define SERVO_MAX_US        2500U
 /* USER CODE END PD */
 
 /* Private variables */
@@ -50,16 +38,14 @@ typedef struct {
     char mode;
 } JournalEntry_t;
 
-static uint8_t cur_az = 90;
-static uint8_t cur_el = 45;
-
-static int8_t az_offset = 0;
-static int8_t el_offset = 0;
-
-static uint16_t night_thresh = 450;
-static uint16_t deadband = 60;
-
-static uint8_t force_park = 0;
+static HeliostatState_t helio_state;
+static HeliostatConfig_t helio_cfg = {
+    .az_offset = 0,
+    .el_offset = 0,
+    .night_thresh = 450,
+    .deadband = 60,
+    .force_park = false
+};
 
 static JournalEntry_t journal[JOURNAL_SIZE];
 static uint8_t journal_head = 0;
@@ -84,10 +70,6 @@ static void MX_SPI1_Init(void);
 
 /* USER CODE BEGIN PFP */
 
-static void UART_Print(const char *msg);
-static void Servo_SetAngle(uint32_t channel, uint8_t angle);
-static uint16_t ADC_ReadOneChannel(uint32_t channel);
-
 static void Journal_Add(
     uint32_t t_s,
     uint8_t az,
@@ -103,78 +85,6 @@ static void CLI_ProcessCommand(char *cmd);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
-
-static void UART_Print(const char *msg)
-{
-    HAL_UART_Transmit(
-        &huart2,
-        (uint8_t *)msg,
-        (uint16_t)strlen(msg),
-        100
-    );
-}
-
-
-static void Servo_SetAngle(uint32_t channel, uint8_t angle)
-{
-    if (angle > 180U) {
-        angle = 180U;
-    }
-
-    uint32_t pulse =
-        SERVO_MIN_US +
-        ((uint32_t)angle * (SERVO_MAX_US - SERVO_MIN_US)) / 180U;
-
-    __HAL_TIM_SET_COMPARE(&htim3, channel, pulse);
-}
-
-
-static uint16_t ADC_ReadOneChannel(uint32_t channel)
-{
-    ADC_ChannelConfTypeDef sConfig = {0};
-
-    sConfig.Channel = channel;
-    sConfig.Rank = ADC_RANK_CHANNEL_NUMBER;
-    sConfig.SamplingTime = ADC_SAMPLINGTIME_COMMON_1;
-
-    if (HAL_ADC_Stop(&hadc1) != HAL_OK) {
-        /* ADC may already be stopped */
-    }
-
-    if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK) {
-        return 0;
-    }
-
-    /* Dummy conversion */
-    if (HAL_ADC_Start(&hadc1) != HAL_OK) {
-        return 0;
-    }
-
-    if (HAL_ADC_PollForConversion(&hadc1, 20) != HAL_OK) {
-        HAL_ADC_Stop(&hadc1);
-        return 0;
-    }
-
-    (void)HAL_ADC_GetValue(&hadc1);
-    HAL_ADC_Stop(&hadc1);
-
-    /* Actual conversion */
-    if (HAL_ADC_Start(&hadc1) != HAL_OK) {
-        return 0;
-    }
-
-    if (HAL_ADC_PollForConversion(&hadc1, 20) != HAL_OK) {
-        HAL_ADC_Stop(&hadc1);
-        return 0;
-    }
-
-    uint16_t value = (uint16_t)HAL_ADC_GetValue(&hadc1);
-
-    HAL_ADC_Stop(&hadc1);
-
-    return value;
-}
-
 
 static void Journal_Add(
     uint32_t t_s,
@@ -197,7 +107,6 @@ static void Journal_Add(
     }
 }
 
-
 static void Journal_Print(void)
 {
     char line[96];
@@ -209,7 +118,7 @@ static void Journal_Print(void)
         journal_count
     );
 
-    UART_Print(line);
+    platform_uart_print(line);
 
     for (uint8_t i = 0; i < journal_count; i++) {
 
@@ -230,233 +139,58 @@ static void Journal_Print(void)
             journal[idx].mode
         );
 
-        UART_Print(line);
+        platform_uart_print(line);
     }
-}
-
-
-
-
-static HAL_StatusTypeDef MPU_ReadRegs(uint8_t reg, uint8_t *buf, uint16_t len, uint32_t timeout)
-{
-#if MPU_SPLIT_READ
-    HAL_StatusTypeDef st =
-        HAL_I2C_Master_Transmit(&hi2c1, MPU6050_ADDR, &reg, 1, timeout);
-
-    if (st != HAL_OK)
-    {
-        return st;
-    }
-
-    return HAL_I2C_Master_Receive(&hi2c1, MPU6050_ADDR, buf, len, timeout);
-#else
-    return HAL_I2C_Mem_Read(
-        &hi2c1, MPU6050_ADDR, reg, I2C_MEMADD_SIZE_8BIT, buf, len, timeout);
-#endif
-}
-
-static HAL_StatusTypeDef MPU_WriteReg(uint8_t reg, uint8_t value, uint32_t timeout)
-{
-    /*
-     * Register-level write {reg, value} + STOP (reference-manual flow).
-     * HAL_I2C_Master_Transmit with 2+ bytes stalls in Wokwi's STM32C031 model:
-     * the second byte written right after TXIS is lost. Here the second byte is
-     * sent only after the first one has gone out (short, legal clock stretch).
-     */
-    uint32_t t0 = HAL_GetTick();
-    uint8_t ok = 1;
-
-    /* Bus must be idle */
-    while ((I2C1->ISR & I2C_ISR_BUSY) != 0U)
-    {
-        if ((HAL_GetTick() - t0) > 25U) { ok = 0; break; }
-    }
-
-    if (ok)
-    {
-        I2C1->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF;
-
-        I2C1->TXDR = reg;   /* preload first byte */
-        I2C1->CR2  = ((uint32_t)MPU6050_ADDR & I2C_CR2_SADD)
-                   | (2UL << I2C_CR2_NBYTES_Pos)
-                   | I2C_CR2_AUTOEND
-                   | I2C_CR2_START;
-
-        HAL_Delay(2);       /* let address + first byte finish */
-
-        t0 = HAL_GetTick();
-        while ((I2C1->ISR & (I2C_ISR_TXIS | I2C_ISR_TXE)) == 0U)
-        {
-            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > timeout))
-            {
-                ok = 0; break;
-            }
-        }
-    }
-
-    if (ok && ((I2C1->ISR & I2C_ISR_NACKF) == 0U))
-    {
-        I2C1->TXDR = value;
-
-        t0 = HAL_GetTick();
-        while ((I2C1->ISR & I2C_ISR_STOPF) == 0U)
-        {
-            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > timeout))
-            {
-                ok = 0; break;
-            }
-        }
-    }
-    else
-    {
-        ok = 0;
-    }
-
-    if (ok)
-    {
-        I2C1->ICR = I2C_ICR_STOPCF;
-        I2C1->CR2 = 0U;
-        return HAL_OK;
-    }
-
-    /* Failure: release the peripheral (PE low/high) so the bus is not left hung */
-    I2C1->CR1 &= ~I2C_CR1_PE;
-    HAL_Delay(1);
-    I2C1->CR1 |= I2C_CR1_PE;
-
-    return HAL_ERROR;
 }
 
 static void Run_SelfTest(void)
 {
     char buf[160];
 
-    UART_Print("\r\n=== SELF-TEST START ===\r\n");
+    platform_uart_print("\r\n=== SELF-TEST START ===\r\n");
 
-    /* 1. MPU6050 direct I2C read */
-
+    /* 1. MPU6050 I2C read + wake via Devices layer */
     HAL_Delay(100);
 
-    uint8_t whoami = 0xFF;
-
-    HAL_StatusTypeDef read_status =
-        MPU_ReadRegs(MPU6050_REG_WHOAMI, &whoami, 1, 1000);
-
-    uint32_t i2c_error = HAL_I2C_GetError(&hi2c1);
-
-    uint8_t bus_busy =
-        (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET);
-
-    uint8_t scl =
-        (uint8_t)HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8);
-
-    uint8_t sda =
-        (uint8_t)HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9);
-
-    if (read_status == HAL_OK && whoami == 0x68)
-    {
-        uint8_t wake = 0x00;
-
-        HAL_StatusTypeDef wake_status =
-            MPU_WriteReg(MPU6050_REG_PWR1, wake, 1000);
-
-        if (wake_status == HAL_OK)
-        {
-            UART_Print(
-                "[I2C1][MPU6050] OK ADDR=0x68 WHO_AM_I=0x68\r\n"
-            );
-        }
-        else
-        {
-            snprintf(
-                buf,
-                sizeof(buf),
-                "[MPU6050] WAKE FAIL ERR=0x%08lX ISR=0x%08lX CR2=0x%08lX\r\n",
-                (unsigned long)HAL_I2C_GetError(&hi2c1),
-                (unsigned long)I2C1->ISR,
-                (unsigned long)I2C1->CR2
-            );
-
-            UART_Print(buf);
-        }
-    }
-    else
-    {
-        snprintf(
-            buf,
-            sizeof(buf),
-            "[I2C1][MPU6050] READ FAIL STATUS=%d WHO=0x%02X ERR=0x%08lX BUSY=%u SCL=%u SDA=%u"
-            " ISR=0x%08lX CR2=0x%08lX\r\n",
-            (int)read_status,
-            whoami,
-            (unsigned long)i2c_error,
-            (unsigned)bus_busy,
-            (unsigned)scl,
-            (unsigned)sda,
-            (unsigned long)I2C1->ISR,
-            (unsigned long)I2C1->CR2
-        );
-
-        UART_Print(buf);
+    if (mpu6050_init()) {
+        platform_uart_print("[I2C1][MPU6050] OK ADDR=0x68 WHO_AM_I=0x68\r\n");
+    } else {
+        platform_uart_print("[I2C1][MPU6050] INIT FAIL\r\n");
     }
 
-    /* 2. SPI1 test */
-
-    uint8_t tx_cmd[6] = {
-        0x40, 0x00, 0x00, 0x00, 0x00, 0x95
-    };
-
-    uint8_t rx_buf[6] = {0};
-
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
-
-    HAL_StatusTypeDef spi_status =
-        HAL_SPI_TransmitReceive(
-            &hspi1,
-            tx_cmd,
-            rx_buf,
-            6,
-            100
-        );
-
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+    /* 2. SPI1 SD probe via Devices layer */
+    uint8_t rx0 = 0xFF;
+    bool spi_ok = sd_card_probe_cmd0(&rx0);
 
     snprintf(
         buf,
         sizeof(buf),
         "[SPI1][SD CS=PB10] %s RX0=0x%02X\r\n",
-        (spi_status == HAL_OK) ? "OK" : "FAIL",
-        rx_buf[0]
+        spi_ok ? "OK" : "FAIL",
+        rx0
     );
 
-    UART_Print(buf);
+    platform_uart_print(buf);
 
-    /* 3. ADC test */
-
-    uint16_t tl = ADC_ReadOneChannel(ADC_CHANNEL_0);
-    uint16_t tr = ADC_ReadOneChannel(ADC_CHANNEL_1);
-    uint16_t bl = ADC_ReadOneChannel(ADC_CHANNEL_4);
-    uint16_t br = ADC_ReadOneChannel(ADC_CHANNEL_17);
+    /* 3. ADC 4-channel LDR read via Devices layer */
+    LdrSample_t ldr = ldr_array_read();
 
     snprintf(
         buf,
         sizeof(buf),
         "[ADC1] TL=%u TR=%u BL=%u BR=%u\r\n",
-        tl, tr, bl, br
+        ldr.tl, ldr.tr, ldr.bl, ldr.br
     );
 
-    UART_Print(buf);
+    platform_uart_print(buf);
 
-    /* 4. Servo PWM test */
+    /* 4. Servo PWM test via Devices layer */
+    servo_gimbal_set_angles(90, 45);
 
-    Servo_SetAngle(TIM_CHANNEL_1, 90);
-    Servo_SetAngle(TIM_CHANNEL_2, 45);
+    platform_uart_print("[TIM3][PWM] AZ=90 EL=45\r\n");
 
-    UART_Print("[TIM3][PWM] AZ=90 EL=45\r\n");
-
-    UART_Print("=== SELF-TEST COMPLETE ===\r\n\r\n");
+    platform_uart_print("=== SELF-TEST COMPLETE ===\r\n\r\n");
 }
-
 
 static void CLI_ProcessCommand(char *cmd)
 {
@@ -464,7 +198,7 @@ static void CLI_ProcessCommand(char *cmd)
 
     if (strcmp(cmd, "HELP") == 0) {
 
-        UART_Print(
+        platform_uart_print(
             "Commands: HELP, STATUS, TEST, CAL <az> <el>, "
             "PARK, AUTO, SET <night_th> <deadband>, LOG\r\n"
         );
@@ -476,14 +210,14 @@ static void CLI_ProcessCommand(char *cmd)
             sizeof(out),
             "[CFG] AZ_OFF=%d EL_OFF=%d NIGHT_TH=%u "
             "DEADBAND=%u MODE=%s\r\n",
-            az_offset,
-            el_offset,
-            night_thresh,
-            deadband,
-            force_park ? "PARK" : "AUTO"
+            helio_cfg.az_offset,
+            helio_cfg.el_offset,
+            helio_cfg.night_thresh,
+            helio_cfg.deadband,
+            helio_cfg.force_park ? "PARK" : "AUTO"
         );
 
-        UART_Print(out);
+        platform_uart_print(out);
 
     } else if (strcmp(cmd, "TEST") == 0) {
 
@@ -502,33 +236,33 @@ static void CLI_ProcessCommand(char *cmd)
             if (e < -90) e = -90;
             if (e > 90) e = 90;
 
-            az_offset = (int8_t)a;
-            el_offset = (int8_t)e;
+            helio_cfg.az_offset = (int8_t)a;
+            helio_cfg.el_offset = (int8_t)e;
 
             snprintf(
                 out,
                 sizeof(out),
                 "[CLI] Calibration: AZ_OFF=%d EL_OFF=%d\r\n",
-                az_offset,
-                el_offset
+                helio_cfg.az_offset,
+                helio_cfg.el_offset
             );
 
-            UART_Print(out);
+            platform_uart_print(out);
 
         } else {
 
-            UART_Print("[ERR] Usage: CAL <az_off> <el_off>\r\n");
+            platform_uart_print("[ERR] Usage: CAL <az_off> <el_off>\r\n");
         }
 
     } else if (strcmp(cmd, "PARK") == 0) {
 
-        force_park = 1;
-        UART_Print("[CLI] PARK mode enabled\r\n");
+        helio_cfg.force_park = true;
+        platform_uart_print("[CLI] PARK mode enabled\r\n");
 
     } else if (strcmp(cmd, "AUTO") == 0) {
 
-        force_park = 0;
-        UART_Print("[CLI] AUTO mode enabled\r\n");
+        helio_cfg.force_park = false;
+        platform_uart_print("[CLI] AUTO mode enabled\r\n");
 
     } else if (strncmp(cmd, "SET ", 4) == 0) {
 
@@ -540,22 +274,22 @@ static void CLI_ProcessCommand(char *cmd)
             if (nt > 4095U) nt = 4095U;
             if (db > 4095U) db = 4095U;
 
-            night_thresh = (uint16_t)nt;
-            deadband = (uint16_t)db;
+            helio_cfg.night_thresh = (uint16_t)nt;
+            helio_cfg.deadband = (uint16_t)db;
 
             snprintf(
                 out,
                 sizeof(out),
                 "[CLI] NIGHT_TH=%u DEADBAND=%u\r\n",
-                night_thresh,
-                deadband
+                helio_cfg.night_thresh,
+                helio_cfg.deadband
             );
 
-            UART_Print(out);
+            platform_uart_print(out);
 
         } else {
 
-            UART_Print("[ERR] Usage: SET <night_th> <deadband>\r\n");
+            platform_uart_print("[ERR] Usage: SET <night_th> <deadband>\r\n");
         }
 
     } else if (strcmp(cmd, "LOG") == 0) {
@@ -564,12 +298,11 @@ static void CLI_ProcessCommand(char *cmd)
 
     } else if (strlen(cmd) > 0) {
 
-        UART_Print("[ERR] Unknown command. Type HELP\r\n");
+        platform_uart_print("[ERR] Unknown command. Type HELP\r\n");
     }
 }
 
 /* USER CODE END 0 */
-
 
 /**
   * @brief Application entry point
@@ -608,26 +341,25 @@ int main(void)
         Error_Handler();
     }
 
-    Servo_SetAngle(TIM_CHANNEL_1, cur_az);
-    Servo_SetAngle(TIM_CHANNEL_2, cur_el);
+    heliostat_state_init(&helio_state);
+    servo_gimbal_set_angles(helio_state.out_az, helio_state.out_el);
 
-    UART_Print("\r\n=== HELIOSTAT BOOT ===\r\n");
-    UART_Print("[FW] i2c-regwrite-v3 " __DATE__ " " __TIME__ "\r\n");
+    platform_uart_print("\r\n=== HELIOSTAT BOOT ===\r\n");
+    platform_uart_print("[FW] layered-arch-v1 " __DATE__ " " __TIME__ "\r\n");
 
     Run_SelfTest();
 
-    UART_Print("=== HELIOSTAT READY ===\r\n");
-    UART_Print("Type HELP for commands\r\n");
+    platform_uart_print("=== HELIOSTAT READY ===\r\n");
+    platform_uart_print("Type HELP for commands\r\n");
 
-    uint32_t last_ctrl_tick = HAL_GetTick();
-    uint32_t last_log_tick = HAL_GetTick();
+    uint32_t last_ctrl_tick = platform_millis();
+    uint32_t last_log_tick = platform_millis();
 
     /* USER CODE END 2 */
 
     while (1)
     {
         /* UART CLI reception */
-
         uint8_t ch = 0;
 
         if (HAL_UART_Receive(&huart2, &ch, 1, 1) == HAL_OK) {
@@ -655,176 +387,47 @@ int main(void)
             }
         }
 
-        uint32_t now = HAL_GetTick();
+        uint32_t now = platform_millis();
 
         /* Control loop every 250 ms */
-
         if ((now - last_ctrl_tick) >= 250U) {
 
             last_ctrl_tick = now;
 
-            HAL_GPIO_WritePin(
-                GPIOB,
-                GPIO_PIN_11,
-                GPIO_PIN_SET
+            /* 1. Read LDR sensors via Devices layer */
+            LdrSample_t ldr = ldr_array_read();
+
+            /* 2. Compute pure control step via App layer */
+            heliostat_step(
+                &helio_state,
+                &helio_cfg,
+                ldr.tl,
+                ldr.tr,
+                ldr.bl,
+                ldr.br
             );
 
-            uint16_t tl = ADC_ReadOneChannel(ADC_CHANNEL_0);
-            uint16_t tr = ADC_ReadOneChannel(ADC_CHANNEL_1);
-            uint16_t bl = ADC_ReadOneChannel(ADC_CHANNEL_4);
-            uint16_t br = ADC_ReadOneChannel(ADC_CHANNEL_17);
-
-            HAL_GPIO_WritePin(
-                GPIOB,
-                GPIO_PIN_11,
-                GPIO_PIN_RESET
-            );
-
-            uint16_t avg_light = (uint16_t)(
-                ((uint32_t)tl + tr + bl + br) / 4U
-            );
-
-            uint8_t is_park =
-                (force_park || (avg_light < night_thresh)) ? 1U : 0U;
-
-            if (is_park) {
-
-                /* Green OFF, Yellow ON */
-
-                HAL_GPIO_WritePin(
-                    GPIOB,
-                    GPIO_PIN_1,
-                    GPIO_PIN_RESET
-                );
-
-                HAL_GPIO_WritePin(
-                    GPIOB,
-                    GPIO_PIN_2,
-                    GPIO_PIN_SET
-                );
-
-                /* Park azimuth at 90 degrees */
-
-                if (cur_az < 90U) {
-                    uint8_t diff = (uint8_t)(90U - cur_az);
-                    cur_az += (diff > 4U) ? 4U : diff;
-                } else if (cur_az > 90U) {
-                    uint8_t diff = (uint8_t)(cur_az - 90U);
-                    cur_az -= (diff > 4U) ? 4U : diff;
-                }
-
-                /* Park elevation at 0 degrees */
-
-                if (cur_el > 0U) {
-                    cur_el -= (cur_el > 4U) ? 4U : cur_el;
-                }
-
-            } else {
-
-                /* Green ON, Yellow OFF */
-
-                HAL_GPIO_WritePin(
-                    GPIOB,
-                    GPIO_PIN_1,
-                    GPIO_PIN_SET
-                );
-
-                HAL_GPIO_WritePin(
-                    GPIOB,
-                    GPIO_PIN_2,
-                    GPIO_PIN_RESET
-                );
-
-                int32_t dx =
-                    ((int32_t)tr + (int32_t)br) -
-                    ((int32_t)tl + (int32_t)bl);
-
-                int32_t dy =
-                    ((int32_t)tl + (int32_t)tr) -
-                    ((int32_t)bl + (int32_t)br);
-
-                /* Azimuth control */
-
-                if (dx > (int32_t)deadband) {
-
-                    uint8_t step = (dx > 400) ? 4U : 1U;
-
-                    cur_az = (cur_az + step <= 180U)
-                        ? (uint8_t)(cur_az + step)
-                        : 180U;
-
-                } else if (dx < -(int32_t)deadband) {
-
-                    uint8_t step = (-dx > 400) ? 4U : 1U;
-
-                    cur_az = (cur_az >= step)
-                        ? (uint8_t)(cur_az - step)
-                        : 0U;
-                }
-
-                /* Elevation control */
-
-                if (dy > (int32_t)deadband) {
-
-                    uint8_t step = (dy > 400) ? 4U : 1U;
-
-                    cur_el = (cur_el + step <= 180U)
-                        ? (uint8_t)(cur_el + step)
-                        : 180U;
-
-                } else if (dy < -(int32_t)deadband) {
-
-                    uint8_t step = (-dy > 400) ? 4U : 1U;
-
-                    cur_el = (cur_el >= step)
-                        ? (uint8_t)(cur_el - step)
-                        : 0U;
-                }
-            }
-
-            /* Apply calibration offsets */
-
-            int16_t out_az = (int16_t)cur_az + az_offset;
-            int16_t out_el = (int16_t)cur_el + el_offset;
-
-            if (out_az < 0) out_az = 0;
-            if (out_az > 180) out_az = 180;
-
-            if (out_el < 0) out_el = 0;
-            if (out_el > 180) out_el = 180;
-
-            Servo_SetAngle(
-                TIM_CHANNEL_1,
-                (uint8_t)out_az
-            );
-
-            Servo_SetAngle(
-                TIM_CHANNEL_2,
-                (uint8_t)out_el
-            );
+            /* 3. Update LEDs and Servo actuators via Devices layer */
+            status_leds_update(helio_state.is_park);
+            servo_gimbal_set_angles(helio_state.out_az, helio_state.out_el);
 
             /* Telemetry every 1000 ms */
-
             if ((now - last_log_tick) >= 1000U) {
 
                 last_log_tick = now;
 
-                char mode_ch = is_park ? 'P' : 'T';
+                char mode_ch = helio_state.is_park ? 'P' : 'T';
 
                 Journal_Add(
                     now / 1000U,
-                    (uint8_t)out_az,
-                    (uint8_t)out_el,
-                    avg_light,
+                    helio_state.out_az,
+                    helio_state.out_el,
+                    helio_state.avg_light,
                     mode_ch
                 );
 
-                /* Read accelerometer registers from MPU6050 */
-
-                uint8_t acc_raw[6] = {0};
-
-                HAL_StatusTypeDef imu_status =
-                    MPU_ReadRegs(MPU6050_REG_ACCEL, acc_raw, 6, 100);
+                /* Read accelerometer registers from MPU6050 via Devices layer */
+                ImuSample_t imu = mpu6050_read_accel();
 
                 char tele[160];
 
@@ -832,23 +435,22 @@ int main(void)
                     tele,
                     sizeof(tele),
                     "[%s] TL:%4u TR:%4u BL:%4u BR:%4u "
-                    "| AZ:%3d EL:%3d | MPU:%s\r\n",
-                    is_park ? "PARK" : "TRCK",
-                    tl,
-                    tr,
-                    bl,
-                    br,
-                    out_az,
-                    out_el,
-                    (imu_status == HAL_OK) ? "OK" : "FAIL"
+                    "| AZ:%3u EL:%3u | MPU:%s\r\n",
+                    helio_state.is_park ? "PARK" : "TRCK",
+                    ldr.tl,
+                    ldr.tr,
+                    ldr.bl,
+                    ldr.br,
+                    helio_state.out_az,
+                    helio_state.out_el,
+                    imu.valid ? "OK" : "FAIL"
                 );
 
-                UART_Print(tele);
+                platform_uart_print(tele);
             }
         }
     }
 }
-
 
 /**
   * @brief System Clock Configuration
@@ -889,9 +491,7 @@ void SystemClock_Config(void)
     }
 }
 
-
 /* ADC1 */
-
 static void MX_ADC1_Init(void)
 {
     ADC_ChannelConfTypeDef sConfig = {0};
@@ -931,10 +531,7 @@ static void MX_ADC1_Init(void)
     }
 }
 
-
 /* I2C1 */
-
-
 static void MX_I2C1_Init(void)
 {
     hi2c1.Instance = I2C1;
@@ -983,9 +580,7 @@ static void MX_I2C1_Init(void)
     }
 }
 
-
 /* SPI1 */
-
 static void MX_SPI1_Init(void)
 {
     hspi1.Instance = SPI1;
@@ -1009,9 +604,7 @@ static void MX_SPI1_Init(void)
     }
 }
 
-
 /* TIM3 PWM */
-
 static void MX_TIM3_Init(void)
 {
     TIM_ClockConfigTypeDef sClockSourceConfig = {0};
@@ -1078,9 +671,7 @@ static void MX_TIM3_Init(void)
     HAL_TIM_MspPostInit(&htim3);
 }
 
-
 /* USART1 */
-
 static void MX_USART1_UART_Init(void)
 {
     huart1.Instance = USART1;
@@ -1103,9 +694,7 @@ static void MX_USART1_UART_Init(void)
     }
 }
 
-
 /* USART2 - console UART */
-
 static void MX_USART2_UART_Init(void)
 {
     huart2.Instance = USART2;
@@ -1128,9 +717,7 @@ static void MX_USART2_UART_Init(void)
     }
 }
 
-
 /* GPIO */
-
 static void MX_GPIO_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
@@ -1141,7 +728,6 @@ static void MX_GPIO_Init(void)
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
     /* Initial output states */
-
     HAL_GPIO_WritePin(
         GPIOB,
         GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_11,
@@ -1149,7 +735,6 @@ static void MX_GPIO_Init(void)
     );
 
     /* SD card CS must be inactive HIGH */
-
     HAL_GPIO_WritePin(
         GPIOB,
         GPIO_PIN_10,
@@ -1169,9 +754,7 @@ static void MX_GPIO_Init(void)
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 }
 
-
 /* Error handler */
-
 void Error_Handler(void)
 {
     __disable_irq();
