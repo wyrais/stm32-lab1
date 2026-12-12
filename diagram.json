@@ -1,56 +1,154 @@
+
 {
   "version": 1,
-  "author": "Oleksandra Odyniuk",
+  "author": "IO-34 Odyniuk Olexandra",
   "editor": "wokwi",
   "parts": [
-    { "type": "board-st-nucleo-c031c6", "id": "nucleo", "top": 0, "left": 0, "attrs": {} },
-    { "type": "wokwi-vcc", "id": "vcc33", "top": -180, "left": 0, "attrs": { "voltage": "3.3" } },
-    { "type": "wokwi-vcc", "id": "vcc5", "top": 300, "left": 20, "attrs": { "voltage": "5" } },
-    { "type": "wokwi-photoresistor-sensor", "id": "ldr_tl", "top": -140, "left": -220, "attrs": {} },
-    { "type": "wokwi-photoresistor-sensor", "id": "ldr_tr", "top": -140, "left": 320, "attrs": {} },
-    { "type": "wokwi-photoresistor-sensor", "id": "ldr_bl", "top": 120, "left": -220, "attrs": {} },
-    { "type": "wokwi-photoresistor-sensor", "id": "ldr_br", "top": 120, "left": 320, "attrs": {} },
-    { "type": "wokwi-servo", "id": "servo_az", "top": 340, "left": -120, "attrs": {} },
-    { "type": "wokwi-servo", "id": "servo_el", "top": 340, "left": 180, "attrs": {} },
-    { "type": "wokwi-led", "id": "led_track", "top": -110, "left": 70, "attrs": { "color": "green" } },
-    { "type": "wokwi-led", "id": "led_park", "top": -110, "left": 130, "attrs": { "color": "yellow" } }
+    {
+      "type": "board-st-nucleo-c031c6",
+      "id": "nucleo",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr_tl",
+      "top": -180,
+      "left": -260,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr_tr",
+      "top": -180,
+      "left": 340,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr_bl",
+      "top": 120,
+      "left": -260,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr_br",
+      "top": 120,
+      "left": 340,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-servo",
+      "id": "servo_az",
+      "top": 360,
+      "left": -140,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-servo",
+      "id": "servo_el",
+      "top": 360,
+      "left": 180,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_trck",
+      "top": -90,
+      "left": 30,
+      "attrs": {
+        "color": "green"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_park",
+      "top": -90,
+      "left": 90,
+      "attrs": {
+        "color": "yellow"
+      }
+    },
+    {
+      "type": "wokwi-mpu6050",
+      "id": "mpu1",
+      "top": -220,
+      "left": 80,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-microsd-card",
+      "id": "sd1",
+      "top": -20,
+      "left": 360,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-logic-analyzer",
+      "id": "logic1",
+      "top": 330,
+      "left": 420,
+      "attrs": {
+        "filename": "wokwi-capture.vcd"
+      }
+    }
   ],
   "connections": [
-    [ "$serialMonitor:TX", "nucleo:PA3", "", [] ],
-    [ "$serialMonitor:RX", "nucleo:PA2", "", [] ],
+    ["nucleo:3V3", "ldr_tl:VCC", "red", ["h-40", "v-250"]],
+    ["nucleo:3V3", "ldr_tr:VCC", "red", ["h-40", "v-250", "h420"]],
+    ["nucleo:3V3", "ldr_bl:VCC", "red", ["h-40", "v20"]],
+    ["nucleo:3V3", "ldr_br:VCC", "red", ["h-40", "v20", "h420"]],
 
-    ["ldr_tl:VCC", "vcc33:VCC", "red", []],
-    ["ldr_tl:GND", "nucleo:GND.1", "black", []],
-    ["ldr_tl:AO", "nucleo:PA0", "orange", []],
+    ["nucleo:GND.1", "ldr_tl:GND", "black", ["h-30", "v-230"]],
+    ["nucleo:GND.1", "ldr_tr:GND", "black", ["h-30", "v-230", "h420"]],
+    ["nucleo:GND.1", "ldr_bl:GND", "black", ["h-30", "v30"]],
+    ["nucleo:GND.1", "ldr_br:GND", "black", ["h-30", "v30", "h420"]],
 
-    ["ldr_tr:VCC", "vcc33:VCC", "red", []],
-    ["ldr_tr:GND", "nucleo:GND.1", "black", []],
-    ["ldr_tr:AO", "nucleo:PA1", "orange", []],
+    ["ldr_tl:AO", "nucleo:A0", "orange", ["h20", "v330"]],
+    ["ldr_tr:AO", "nucleo:A1", "orange", ["h-20", "v340", "h-340"]],
+    ["ldr_bl:AO", "nucleo:A2", "orange", ["h20", "v60"]],
+    ["ldr_br:AO", "nucleo:A3", "orange", ["h-20", "v70", "h-340"]],
 
-    ["ldr_bl:VCC", "vcc33:VCC", "red", []],
-    ["ldr_bl:GND", "nucleo:GND.1", "black", []],
-    ["ldr_bl:AO", "nucleo:PA4", "orange", []],
+    ["nucleo:5V", "servo_az:V+", "red", ["h-50", "v180"]],
+    ["nucleo:5V", "servo_el:V+", "red", ["h-50", "v180", "h320"]],
+    ["nucleo:GND.2", "servo_az:GND", "black", ["h-40", "v160"]],
+    ["nucleo:GND.2", "servo_el:GND", "black", ["h-40", "v160", "h320"]],
 
-    ["ldr_br:VCC", "vcc33:VCC", "red", []],
-    ["ldr_br:GND", "nucleo:GND.1", "black", []],
-    ["ldr_br:AO", "nucleo:PB0.1", "orange", []],
+    ["nucleo:D12", "servo_az:PWM", "purple", ["h20", "v240", "h-360"]],
+    ["nucleo:D11", "servo_el:PWM", "purple", ["h30", "v220", "h-40"]],
 
-    [ "servo_az:V+", "vcc5:VCC", "red", [] ],
-    [ "servo_az:GND", "nucleo:GND.2", "black", [] ],
-    [ "servo_az:PWM", "nucleo:PA6", "purple", [] ],
+    ["nucleo:PB1", "led_trck:A", "green", ["v-20"]],
+    ["nucleo:GND.3", "led_trck:C", "black", ["v-10"]],
+    ["nucleo:PB2", "led_park:A", "yellow", ["v-20"]],
+    ["nucleo:GND.3", "led_park:C", "black", ["v-10"]],
 
-    [ "servo_el:V+", "vcc5:VCC", "red", [] ],
-    [ "servo_el:GND", "nucleo:GND.2", "black", [] ],
-    [ "servo_el:PWM", "nucleo:PA7", "purple", [] ],
+    ["nucleo:3V3", "mpu1:VCC", "red", ["h-40", "v-290"]],
+    ["nucleo:GND.1", "mpu1:GND", "black", ["h-30", "v-280"]],
 
-    [ "led_track:A", "nucleo:PB1", "green", [] ],
-    [ "led_track:C", "nucleo:GND.2", "black", [] ],
+    ["nucleo:D15", "mpu1:SCL", "blue", ["h20", "v-240"]],
+    ["nucleo:D14", "mpu1:SDA", "cyan", ["h30", "v-230"]],
 
-    [ "led_park:A", "nucleo:PB2", "yellow", [] ],
-    [ "led_park:C", "nucleo:GND.2", "black", [] ]
-  ],
-  "serialMonitor": {
-    "display": "always",
-    "newline": "lf"
-  }
+    ["nucleo:3V3", "sd1:VCC", "red", ["h-40", "v-100", "h420"]],
+    ["nucleo:GND.1", "sd1:GND", "black", ["h-30", "v-90", "h420"]],
+
+    ["nucleo:PB3", "sd1:SCK", "gold", ["h50"]],
+    ["nucleo:PB4", "sd1:DO", "limegreen", ["h60"]],
+    ["nucleo:PB5", "sd1:DI", "dodgerblue", ["h70"]],
+    ["nucleo:PB10", "sd1:CS", "magenta", ["h80"]],
+
+    ["$serialMonitor:TX", "nucleo:PA3", "", []],
+    ["$serialMonitor:RX", "nucleo:PA2", "", []],
+
+    ["nucleo:GND.3", "logic1:GND", "black", ["h100", "v340"]],
+    ["nucleo:D15", "logic1:D0", "blue", ["h120", "v310"]],
+    ["nucleo:D14", "logic1:D1", "cyan", ["h130", "v320"]],
+    ["nucleo:PB3", "logic1:D2", "gold", ["h140", "v200"]],
+    ["nucleo:PB5", "logic1:D3", "dodgerblue", ["h150", "v210"]],
+    ["nucleo:PB10", "logic1:D4", "magenta", ["h160", "v220"]],
+    ["nucleo:D12", "logic1:D5", "purple", ["h170", "v230"]],
+    ["nucleo:PA2", "logic1:D6", "gray", ["h180", "v240"]],
+    ["nucleo:PB11", "logic1:D7", "white", ["h190", "v250"]]
+  ]
 }
