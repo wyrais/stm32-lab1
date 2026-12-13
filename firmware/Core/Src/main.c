@@ -6,8 +6,17 @@
 #include "perf.h"
 #include "devices.h"
 #include "heliostat_app.h"
+#include "os_hooks.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
+#include "semphr.h"
 
-#define JOURNAL_SIZE 64U
+#define JOURNAL_SIZE 32U
+
+extern void platform_os_bind(void *uart_mtx, void *i2c_mtx, void *cli_task, void *btn_task);
+extern uint32_t platform_os_get_bus_timeouts(void);
+extern void platform_i2c_set_fault_busy(bool busy);
 
 ADC_HandleTypeDef hadc1;
 I2C_HandleTypeDef hi2c1;
@@ -35,37 +44,46 @@ static uint8_t cli_idx = 0U;
 static uint32_t cmd_first_byte_us = 0U;
 static bool telem_enabled = false;
 
-/* Performance metrics */
+/* FreeRTOS primitives */
+static TaskHandle_t hTaskBtn = NULL;
+static TaskHandle_t hTaskImu = NULL;
+static TaskHandle_t hTaskTrack = NULL;
+static TaskHandle_t hTaskCli = NULL;
+static TaskHandle_t hTaskJournal = NULL;
+static TaskHandle_t hTaskLed = NULL;
+static TaskHandle_t hTaskDump = NULL;
+
+static QueueHandle_t qJournal = NULL;
+static SemaphoreHandle_t mtxUart = NULL;
+static SemaphoreHandle_t mtxI2c = NULL;
+static SemaphoreHandle_t mtxState = NULL;
+
+static volatile uint32_t q_sent = 0U;
+static volatile uint32_t q_lost = 0U;
+static volatile uint32_t q_max_len = 0U;
+
+/* Performance metrics (identical format to Lab 3) */
 static PerfStat_t st_imu;
 static PerfStat_t st_track;
 static PerfStat_t st_button;
 static PerfStat_t st_cli;
 static PerfStat_t st_journal;
 static PerfStat_t st_led;
-static PerfStat_t st_loop;
 static PerfStat_t st_btn_latency;
 static PerfStat_t st_cmd_latency;
 static PerfStat_t st_dump;
 static PerfStat_t st_printf_40b;
+static PerfStat_t st_ctx_switch;
 
-static uint32_t imu_period_us = 10000U;
+static uint32_t imu_period_ms = 10U;
 static uint32_t imu_prev_us = 0U;
 static int32_t imu_jitter_min_us = 0;
 static int32_t imu_jitter_max_us = 0;
 static bool imu_jitter_init = false;
 static uint32_t imu_missed = 0U;
 
-static uint32_t busy_us_window = 0U;
-static uint32_t load_window_start_us = 0U;
-static uint32_t last_cpu_load_pct = 0U;
-
-typedef struct {
-    const char *name;
-    uint32_t period_us;
-    uint32_t last_run_us;
-    void (*fn)(uint32_t now_us);
-    PerfStat_t *stat;
-} TaskDesc_t;
+static volatile uint32_t sw_t0_us = 0U;
+static volatile bool sw_meas_pending = false;
 
 void SystemClock_Config(void);
 void Error_Handler(void);
@@ -77,21 +95,37 @@ static void MX_TIM3_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_SPI1_Init(void);
 
-static void Journal_Add(uint32_t t_s, uint8_t az, uint8_t el, uint16_t light, char mode) {
-    JournalEntry_t e;
-    e.timestamp_s = t_s;
-    e.az = az;
-    e.el = el;
-    e.avg_light = light;
-    e.mode = mode;
+static void Journal_Commit(const JournalEntry_t *e_in) {
+    JournalEntry_t e = *e_in;
     e.crc8 = heliostat_journal_calc_crc(&e);
-
     journal[journal_head] = e;
     journal_head = (uint16_t)((journal_head + 1U) % JOURNAL_SIZE);
     if (journal_count < JOURNAL_SIZE) {
         journal_count++;
     }
     journal_total_written++;
+}
+
+static void Journal_Enqueue(uint32_t t_s, uint8_t az, uint8_t el, uint16_t light, char mode, TickType_t wait_ticks) {
+    JournalEntry_t e = {
+        .timestamp_s = t_s,
+        .az = az,
+        .el = el,
+        .avg_light = light,
+        .mode = mode,
+        .crc8 = 0U
+    };
+    if (qJournal != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        if (xQueueSend(qJournal, &e, wait_ticks) == pdTRUE) {
+            q_sent++;
+            UBaseType_t cur = uxQueueMessagesWaiting(qJournal);
+            if (cur > q_max_len) q_max_len = (uint32_t)cur;
+        } else {
+            q_lost++;
+        }
+    } else {
+        Journal_Commit(&e);
+    }
 }
 
 static void Reset_All_Metrics(void) {
@@ -101,19 +135,20 @@ static void Reset_All_Metrics(void) {
     perf_stat_reset(&st_cli, "cli");
     perf_stat_reset(&st_journal, "journal");
     perf_stat_reset(&st_led, "led");
-    perf_stat_reset(&st_loop, "loop");
     perf_stat_reset(&st_btn_latency, "btn_latency");
     perf_stat_reset(&st_cmd_latency, "cmd_latency");
     perf_stat_reset(&st_dump, "dump");
     perf_stat_reset(&st_printf_40b, "printf_40B");
+    perf_stat_reset(&st_ctx_switch, "ctx_switch");
 
     imu_prev_us = 0U;
     imu_jitter_min_us = 0;
     imu_jitter_max_us = 0;
     imu_jitter_init = false;
     imu_missed = 0U;
-    busy_us_window = 0U;
-    load_window_start_us = perf_now_us();
+    q_sent = 0U;
+    q_lost = 0U;
+    q_max_len = 0U;
     platform_uart_rx_reset_stats();
 }
 
@@ -134,24 +169,31 @@ static void Print_Stats(void) {
     Print_Stat_Line(&st_cli);
     Print_Stat_Line(&st_journal);
     Print_Stat_Line(&st_led);
-    Print_Stat_Line(&st_loop);
     Print_Stat_Line(&st_btn_latency);
     Print_Stat_Line(&st_cmd_latency);
     Print_Stat_Line(&st_dump);
     Print_Stat_Line(&st_printf_40b);
 
     snprintf(line, sizeof(line),
-             "JITTER name=imu period_us=%lu min_us=%ld max_us=%ld missed=%lu\r\n",
-             (unsigned long)imu_period_us,
+             "JITTER name=imu period_ms=%lu min_us=%ld max_us=%ld missed=%lu\r\n",
+             (unsigned long)imu_period_ms,
              (long)imu_jitter_min_us, (long)imu_jitter_max_us,
              (unsigned long)imu_missed);
     platform_uart_print(line);
 
+    uint32_t idle_pct = os_get_idle_pct();
+    uint32_t load_pct = (idle_pct <= 100U) ? (100U - idle_pct) : 0U;
     snprintf(line, sizeof(line),
              "LOAD pct=%lu uart_dropped=%lu journal_total=%lu\r\n",
-             (unsigned long)last_cpu_load_pct,
+             (unsigned long)load_pct,
              (unsigned long)platform_uart_rx_dropped(),
              (unsigned long)journal_total_written);
+    platform_uart_print(line);
+
+    snprintf(line, sizeof(line),
+             "OSCOUNTERS q_sent=%lu q_lost=%lu q_max=%lu bus_timeout=%lu\r\n",
+             (unsigned long)q_sent, (unsigned long)q_lost,
+             (unsigned long)q_max_len, (unsigned long)platform_os_get_bus_timeouts());
     platform_uart_print(line);
 }
 
@@ -165,35 +207,7 @@ static void Print_Mem(void) {
              (unsigned long)used, (unsigned long)total,
              (unsigned long)free_b, (unsigned)(JOURNAL_SIZE * sizeof(JournalEntry_t)));
     platform_uart_print(line);
-}
-
-static void Run_Dump(uint16_t count) {
-    if (count == 0U) count = 20U;
-    if (count > 200U) count = 200U;
-
-    uint32_t t0 = perf_now_us();
-    platform_probe_set(2U, true); /* PB13 (D5): DUMP active */
-
-    char line[112];
-    snprintf(line, sizeof(line), "--- DUMP %u RECORDS START ---\r\n", (unsigned)count);
-    platform_uart_print(line);
-
-    for (uint16_t i = 0U; i < count; i++) {
-        uint16_t idx = (journal_count > 0U) ? (uint16_t)(i % journal_count) : 0U;
-        const JournalEntry_t *e = &journal[idx];
-        bool crc_ok = heliostat_journal_verify_crc(e);
-        snprintf(line, sizeof(line),
-                 "REC #%03u t=%lus AZ=%03u EL=%03u LIGHT=%04u MODE=%c CRC=0x%02X(%s)\r\n",
-                 (unsigned)(i + 1U),
-                 (unsigned long)e->timestamp_s,
-                 e->az, e->el, e->avg_light, e->mode,
-                 e->crc8, crc_ok ? "OK" : "BAD");
-        platform_uart_print(line);
-    }
-
-    platform_uart_print("--- DUMP COMPLETE ---\r\n");
-    platform_probe_set(2U, false);
-    perf_stat_add(&st_dump, perf_now_us() - t0);
+    os_print_heap();
 }
 
 static void Run_SelfTest(void) {
@@ -222,11 +236,81 @@ static void Run_SelfTest(void) {
     platform_uart_print("=== SELF-TEST COMPLETE ===\r\n\r\n");
 }
 
-static void CLI_ProcessCommand(char *cmd, uint32_t rx_start_us) {
+/* Scenario 7.2.1: Priority Inversion demo (Mutex with inheritance vs Binary Semaphore) */
+typedef struct {
+    SemaphoreHandle_t lock;
+    volatile bool lo_locked;
+    volatile uint32_t hi_wait_us;
+} InvCtx_t;
+
+static void vInvLoTask(void *arg) {
+    InvCtx_t *ctx = (InvCtx_t *)arg;
+    xSemaphoreTake(ctx->lock, portMAX_DELAY);
+    ctx->lo_locked = true;
+    uint32_t t0 = perf_now_us();
+    while ((perf_now_us() - t0) < 5000U) { /* hold resource 5 ms */ }
+    xSemaphoreGive(ctx->lock);
+    vTaskDelete(NULL);
+}
+
+static void vInvMidTask(void *arg) {
+    (void)arg;
+    uint32_t t0 = perf_now_us();
+    while ((perf_now_us() - t0) < 40000U) { /* burn CPU 40 ms */ }
+    vTaskDelete(NULL);
+}
+
+static void vInvHiTask(void *arg) {
+    InvCtx_t *ctx = (InvCtx_t *)arg;
+    uint32_t t0 = perf_now_us();
+    xSemaphoreTake(ctx->lock, portMAX_DELAY);
+    ctx->hi_wait_us = perf_now_us() - t0;
+    xSemaphoreGive(ctx->lock);
+    vTaskDelete(NULL);
+}
+
+static void Run_Inversion_Test(void) {
     char out[128];
+    for (int mode = 0; mode < 2; mode++) {
+        PerfStat_t st;
+        perf_stat_reset(&st, (mode == 0) ? "inv_mutex" : "inv_sem");
+        for (int iter = 0; iter < 5; iter++) {
+            InvCtx_t ctx = {
+                .lock = (mode == 0) ? xSemaphoreCreateMutex() : xSemaphoreCreateBinary(),
+                .lo_locked = false,
+                .hi_wait_us = 0U
+            };
+            if (mode == 1) xSemaphoreGive(ctx.lock);
+            xTaskCreate(vInvLoTask, "t_lo", 64, &ctx, 1, NULL);
+            while (!ctx.lo_locked) { vTaskDelay(1); }
+            xTaskCreate(vInvHiTask, "t_hi", 64, &ctx, 4, NULL);
+            vTaskDelay(1);
+            xTaskCreate(vInvMidTask, "t_mid", 64, NULL, 3, NULL);
+            vTaskDelay(pdMS_TO_TICKS(60));
+            perf_stat_add(&st, ctx.hi_wait_us);
+            vSemaphoreDelete(ctx.lock);
+            vTaskDelay(2);
+        }
+        Print_Stat_Line(&st);
+    }
+    snprintf(out, sizeof(out), "INV_DONE (mutex inherits prio, binary sem suffers 40ms inversion)\r\n");
+    platform_uart_print(out);
+}
+
+static int parse_uint(const char *p, unsigned *out) {
+    while (*p == " "[0] || *p == "\t"[0]) p++;
+    if (*p < "0"[0] || *p > "9"[0]) return 0;
+    unsigned v = 0U;
+    while (*p >= "0"[0] && *p <= "9"[0]) { v = v * 10U + (unsigned)(*p - "0"[0]); p++; }
+    *out = v;
+    return 1;
+}
+
+static void CLI_ProcessCommand(char *cmd, uint32_t rx_start_us) {
+    char out[144];
 
     if (strcmp(cmd, "HELP") == 0) {
-        platform_uart_print("Commands: HELP, STATUS, STATS, STATS RESET, MEM, DUMP <n>, FAULT ON [ms], FAULT OFF, IMU_PERIOD <us>, INC, PARK, AUTO, BTN, TELEM ON/OFF\r\n");
+        platform_uart_print("Commands: HELP, STATUS, STATS, STATS RESET, MEM, DUMP <n>, FAULT ON [ms], FAULT OFF, FAULTMODE BUSY/BLOCK, IMU_PERIOD <us>, INC, PARK, AUTO, BTN, TELEM ON/OFF, TASKS, STACKS, OSCOST, TRACE ARM, TRACE, INV, STARVE, QFLOOD\r\n");
     } else if (strcmp(cmd, "STATS") == 0) {
         Print_Stats();
     } else if (strcmp(cmd, "STATS RESET") == 0) {
@@ -234,42 +318,91 @@ static void CLI_ProcessCommand(char *cmd, uint32_t rx_start_us) {
         platform_uart_print("OK STATS RESET\r\n");
     } else if (strcmp(cmd, "MEM") == 0) {
         Print_Mem();
+    } else if (strcmp(cmd, "TASKS") == 0 || strcmp(cmd, "STACKS") == 0) {
+        os_print_tasks_and_stacks();
+    } else if (strcmp(cmd, "OSCOST") == 0) {
+        for (int i = 0; i < 20; i++) {
+            sw_meas_pending = true;
+            sw_t0_us = perf_now_us();
+            xTaskNotifyGive(hTaskBtn);
+            vTaskDelay(1);
+        }
+        Print_Stat_Line(&st_ctx_switch);
+        snprintf(out, sizeof(out), "STAT name=os_tick n=%lu avg_us=%lu max_us=%lu\r\n",
+                 (unsigned long)os_get_tick_count(),
+                 (unsigned long)os_get_tick_avg_us(),
+                 (unsigned long)os_get_tick_max_us());
+        platform_uart_print(out);
+    } else if (strcmp(cmd, "TRACE ARM") == 0) {
+        os_trace_arm();
+        platform_uart_print("OK TRACE ARMED (64 switches)\r\n");
+    } else if (strcmp(cmd, "TRACE") == 0) {
+        os_trace_print();
+    } else if (strcmp(cmd, "INV") == 0) {
+        Run_Inversion_Test();
+    } else if (strcmp(cmd, "STARVE") == 0) {
+        platform_uart_print("STARVE 500ms busy loop in prio 2...\r\n");
+        uint32_t t0 = perf_now_us();
+        while ((perf_now_us() - t0) < 500000U) { }
+        platform_uart_print("STARVE DONE\r\n");
+    } else if (strcmp(cmd, "QFLOOD") == 0) {
+        uint32_t before_ok = q_sent, before_lost = q_lost;
+        for (int i = 0; i < 16; i++) {
+            Journal_Enqueue(platform_millis() / 1000U, 90, 45, 1000, 'F', 0);
+        }
+        snprintf(out, sizeof(out), "QFLOOD n=16 ok=%lu lost=%lu\r\n",
+                 (unsigned long)(q_sent - before_ok),
+                 (unsigned long)(q_lost - before_lost));
+        platform_uart_print(out);
     } else if (strcmp(cmd, "BTN") == 0) {
         char dbg[200];
         platform_button_diag(dbg, sizeof(dbg));
         platform_uart_print(dbg);
     } else if (strncmp(cmd, "DUMP", 4) == 0) {
         unsigned n = 20U;
-        (void)sscanf(cmd + 4, "%u", &n);
-        Run_Dump((uint16_t)n);
+        (void)parse_uint(cmd + 4, &n);
+        if (n == 0U) n = 20U;
+        if (n > 200U) n = 200U;
+        xTaskNotify(hTaskDump, (uint32_t)n, eSetValueWithOverwrite);
     } else if (strncmp(cmd, "FAULT ON", 8) == 0) {
         unsigned tmo = 100U;
-        (void)sscanf(cmd + 8, "%u", &tmo);
+        (void)parse_uint(cmd + 8, &tmo);
         platform_i2c_set_fault(true, tmo);
         snprintf(out, sizeof(out), "OK FAULT ON timeout_ms=%lu\r\n", (unsigned long)platform_i2c_get_timeout_ms());
         platform_uart_print(out);
     } else if (strcmp(cmd, "FAULT OFF") == 0) {
         platform_i2c_set_fault(false, 100U);
         platform_uart_print("OK FAULT OFF\r\n");
+    } else if (strcmp(cmd, "FAULTMODE BUSY") == 0) {
+        platform_i2c_set_fault_busy(true);
+        platform_uart_print("OK FAULTMODE BUSY\r\n");
+    } else if (strcmp(cmd, "FAULTMODE BLOCK") == 0) {
+        platform_i2c_set_fault_busy(false);
+        platform_uart_print("OK FAULTMODE BLOCK\r\n");
     } else if (strncmp(cmd, "IMU_PERIOD ", 11) == 0) {
         unsigned p_us = 10000U;
-        if (sscanf(cmd + 11, "%u", &p_us) == 1 && p_us >= 500U && p_us <= 1000000U) {
-            imu_period_us = p_us;
+        if (parse_uint(cmd + 11, &p_us) == 1 && p_us >= 1000U && p_us <= 1000000U) {
+            imu_period_ms = p_us / 1000U;
+            if (imu_period_ms == 0U) imu_period_ms = 1U;
             imu_prev_us = 0U;
             imu_jitter_init = false;
             imu_missed = 0U;
-            snprintf(out, sizeof(out), "OK IMU_PERIOD=%lu us\r\n", (unsigned long)imu_period_us);
+            snprintf(out, sizeof(out), "OK IMU_PERIOD=%lu ms\r\n", (unsigned long)imu_period_ms);
             platform_uart_print(out);
         }
     } else if (strcmp(cmd, "INC") == 0) {
-        Journal_Add(platform_millis() / 1000U, helio_state.out_az, helio_state.out_el, helio_state.avg_light, 'E');
+        Journal_Enqueue(platform_millis() / 1000U, helio_state.out_az, helio_state.out_el, helio_state.avg_light, 'E', pdMS_TO_TICKS(10));
         snprintf(out, sizeof(out), "EVT t_us=%lu name=manual_event_logged\r\n", (unsigned long)perf_now_us());
         platform_uart_print(out);
     } else if (strcmp(cmd, "PARK") == 0) {
+        xSemaphoreTake(mtxState, portMAX_DELAY);
         helio_cfg.force_park = true;
+        xSemaphoreGive(mtxState);
         platform_uart_print("OK MODE=PARK\r\n");
     } else if (strcmp(cmd, "AUTO") == 0) {
+        xSemaphoreTake(mtxState, portMAX_DELAY);
         helio_cfg.force_park = false;
+        xSemaphoreGive(mtxState);
         platform_uart_print("OK MODE=AUTO\r\n");
     } else if (strcmp(cmd, "TELEM ON") == 0) {
         telem_enabled = true;
@@ -278,11 +411,13 @@ static void CLI_ProcessCommand(char *cmd, uint32_t rx_start_us) {
         telem_enabled = false;
         platform_uart_print("OK TELEM OFF\r\n");
     } else if (strcmp(cmd, "STATUS") == 0) {
+        xSemaphoreTake(mtxState, portMAX_DELAY);
         snprintf(out, sizeof(out),
                  "STATUS mode=%s az=%u el=%u light=%u fault=%u\r\n",
                  helio_state.is_park ? "PARK" : "TRCK",
                  helio_state.out_az, helio_state.out_el,
                  helio_state.avg_light, platform_i2c_get_fault() ? 1U : 0U);
+        xSemaphoreGive(mtxState);
         platform_uart_print(out);
     } else if (strlen(cmd) > 0U) {
         platform_uart_print("ERR UNKNOWN\r\n");
@@ -293,127 +428,211 @@ static void CLI_ProcessCommand(char *cmd, uint32_t rx_start_us) {
     }
 }
 
-/* --- Super-loop tasks --- */
+/* --- FreeRTOS Tasks --- */
 
-static void task_imu(uint32_t now_us) {
-    platform_probe_set(1U, true); /* PB12 (D4): IMU task */
-    if (imu_prev_us != 0U) {
-        int32_t dt = (int32_t)(now_us - imu_prev_us);
-        int32_t jitter = dt - (int32_t)imu_period_us;
-        if (!imu_jitter_init || jitter < imu_jitter_min_us) {
-            imu_jitter_min_us = jitter;
+static void vButtonTask(void *arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
+        if (sw_meas_pending) {
+            uint32_t dt = perf_now_us() - sw_t0_us;
+            sw_meas_pending = false;
+            perf_stat_add(&st_ctx_switch, dt);
+            continue;
         }
-        if (!imu_jitter_init || jitter > imu_jitter_max_us) {
-            imu_jitter_max_us = jitter;
-        }
-        imu_jitter_init = true;
-        if (dt > (int32_t)(2U * imu_period_us)) {
-            imu_missed++;
+        uint32_t t0 = perf_now_us();
+        platform_button_poll();
+        uint32_t evt_us = 0U;
+        if (platform_button_consume_event(&evt_us)) {
+            platform_probe_set(3U, true);
+            uint32_t react_us = perf_now_us();
+            perf_stat_add(&st_btn_latency, react_us - evt_us);
+
+            xSemaphoreTake(mtxState, portMAX_DELAY);
+            helio_cfg.force_park = !helio_cfg.force_park;
+            bool is_p = helio_cfg.force_park;
+            xSemaphoreGive(mtxState);
+
+            char msg[96];
+            snprintf(msg, sizeof(msg), "EVT t_us=%lu name=btn_toggle mode=%s lat_us=%lu src=%c\r\n",
+                     (unsigned long)react_us,
+                     is_p ? "PARK" : "AUTO",
+                     (unsigned long)(react_us - evt_us),
+                     platform_button_last_src());
+            platform_uart_print(msg);
+            platform_probe_set(3U, false);
+            perf_stat_add(&st_button, perf_now_us() - t0);
         }
     }
-    imu_prev_us = now_us;
-
-    ImuSample_t imu = mpu6050_read_accel();
-    /* Wind/tilt protection: if extreme tilt on X/Y > 14000 (~0.85g), trigger park */
-    if (imu.valid && (abs(imu.ax) > 14000 || abs(imu.ay) > 14000)) {
-        helio_cfg.force_park = true;
-    }
-    platform_probe_set(1U, false);
 }
 
-static void task_track(uint32_t now_us) {
-    (void)now_us;
-    LdrSample_t ldr = ldr_array_read();
-    heliostat_step(&helio_state, &helio_cfg, ldr.tl, ldr.tr, ldr.bl, ldr.br);
-    status_leds_update(helio_state.is_park);
-    servo_gimbal_set_angles(helio_state.out_az, helio_state.out_el);
-}
+static void vImuTask(void *arg) {
+    (void)arg;
+    TickType_t last_wake = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(imu_period_ms));
+        uint32_t now_us = perf_now_us();
+        platform_probe_set(1U, true); /* PB12 (D4): IMU task */
 
-static void task_button(uint32_t now_us) {
-    (void)now_us;
-    uint32_t evt_us = 0U;
-
-    /* Fallback path: samples PA8/PC13 directly, so the button works even if the
-     * EXTI interrupt never arrives (shares one lock-out with the ISR path). */
-    platform_button_poll();
-
-    if (!platform_button_consume_event(&evt_us)) {
-        return;
-    }
-
-    platform_probe_set(3U, true); /* PB14 (D6): button reaction */
-    uint32_t react_us = perf_now_us();
-    perf_stat_add(&st_btn_latency, react_us - evt_us);
-
-    helio_cfg.force_park = !helio_cfg.force_park;
-    char msg[96];
-    snprintf(msg, sizeof(msg), "EVT t_us=%lu name=btn_toggle mode=%s lat_us=%lu src=%c\r\n",
-             (unsigned long)react_us,
-             helio_cfg.force_park ? "PARK" : "AUTO",
-             (unsigned long)(react_us - evt_us),
-             platform_button_last_src());
-    platform_uart_print(msg);
-    platform_probe_set(3U, false);
-}
-
-static void task_cli(uint32_t now_us) {
-    (void)now_us;
-    uint8_t ch = 0U;
-    while (platform_uart_rx_pop(&ch)) {
-        if (cli_idx == 0U && ch != '\r' && ch != '\n') {
-            cmd_first_byte_us = perf_now_us();
-        }
-        if (ch == '\r' || ch == '\n') {
-            if (cli_idx > 0U) {
-                cli_buf[cli_idx] = '\0';
-                CLI_ProcessCommand(cli_buf, cmd_first_byte_us);
-                cli_idx = 0U;
-                cmd_first_byte_us = 0U;
+        uint32_t expected_us = imu_period_ms * 1000U;
+        if (imu_prev_us != 0U) {
+            int32_t dt = (int32_t)(now_us - imu_prev_us);
+            int32_t jitter = dt - (int32_t)expected_us;
+            if (!imu_jitter_init || jitter < imu_jitter_min_us) imu_jitter_min_us = jitter;
+            if (!imu_jitter_init || jitter > imu_jitter_max_us) imu_jitter_max_us = jitter;
+            imu_jitter_init = true;
+            if (dt > (int32_t)(2U * expected_us)) {
+                imu_missed++;
             }
-        } else if (ch == 8U || ch == 127U) {
-            if (cli_idx > 0U) {
-                cli_idx--;
+        }
+        imu_prev_us = now_us;
+
+        ImuSample_t imu = mpu6050_read_accel();
+        if (imu.valid && (abs(imu.ax) > 14000 || abs(imu.ay) > 14000)) {
+            xSemaphoreTake(mtxState, portMAX_DELAY);
+            helio_cfg.force_park = true;
+            xSemaphoreGive(mtxState);
+        }
+        platform_probe_set(1U, false);
+        perf_stat_add(&st_imu, perf_now_us() - now_us);
+    }
+}
+
+static void vTrackTask(void *arg) {
+    (void)arg;
+    TickType_t last_wake = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(50));
+        uint32_t t0 = perf_now_us();
+        LdrSample_t ldr = ldr_array_read();
+
+        xSemaphoreTake(mtxState, portMAX_DELAY);
+        heliostat_step(&helio_state, &helio_cfg, ldr.tl, ldr.tr, ldr.bl, ldr.br);
+        bool is_p = helio_state.is_park;
+        uint8_t az = helio_state.out_az;
+        uint8_t el = helio_state.out_el;
+        xSemaphoreGive(mtxState);
+
+        status_leds_update(is_p);
+        servo_gimbal_set_angles(az, el);
+        perf_stat_add(&st_track, perf_now_us() - t0);
+    }
+}
+
+static void vCliTask(void *arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        uint32_t t0 = perf_now_us();
+        uint8_t ch = 0U;
+        bool processed = false;
+        while (platform_uart_rx_pop(&ch)) {
+            if (cli_idx == 0U && ch != '\r' && ch != '\n') {
+                cmd_first_byte_us = perf_now_us();
             }
-        } else if (cli_idx < (sizeof(cli_buf) - 1U)) {
-            cli_buf[cli_idx++] = (char)ch;
+            if (ch == '\r' || ch == '\n') {
+                if (cli_idx > 0U) {
+                    cli_buf[cli_idx] = '\0';
+                    CLI_ProcessCommand(cli_buf, cmd_first_byte_us);
+                    cli_idx = 0U;
+                    cmd_first_byte_us = 0U;
+                    processed = true;
+                }
+            } else if (ch == 8U || ch == 127U) {
+                if (cli_idx > 0U) cli_idx--;
+            } else if (cli_idx < (sizeof(cli_buf) - 1U)) {
+                cli_buf[cli_idx++] = (char)ch;
+            }
+        }
+        if (processed) {
+            perf_stat_add(&st_cli, perf_now_us() - t0);
         }
     }
 }
 
-static void task_journal(uint32_t now_us) {
-    (void)now_us;
-    char mode_ch = helio_state.is_park ? 'P' : 'T';
-    Journal_Add(platform_millis() / 1000U, helio_state.out_az, helio_state.out_el, helio_state.avg_light, mode_ch);
-}
-
-static void task_led(uint32_t now_us) {
-    (void)now_us;
-    static bool blink = false;
-    blink = !blink;
-    if (!helio_state.is_park) {
-        platform_leds_set(blink, false);
-    } else {
-        platform_leds_set(false, blink);
-    }
-    if (telem_enabled) {
-        char tele[128];
-        snprintf(tele, sizeof(tele), "[%s] AZ=%03u EL=%03u LIGHT=%04u\r\n",
-                 helio_state.is_park ? "PARK" : "TRCK",
-                 helio_state.out_az, helio_state.out_el, helio_state.avg_light);
-        platform_uart_print(tele);
+static void vJournalTask(void *arg) {
+    (void)arg;
+    JournalEntry_t rec;
+    for (;;) {
+        if (xQueueReceive(qJournal, &rec, portMAX_DELAY) == pdTRUE) {
+            uint32_t t0 = perf_now_us();
+            Journal_Commit(&rec);
+            perf_stat_add(&st_journal, perf_now_us() - t0);
+        }
     }
 }
 
-static TaskDesc_t s_tasks[] = {
-    { "imu",     10000U,   0U, task_imu,     &st_imu     },
-    { "track",   50000U,   0U, task_track,   &st_track   },
-    { "button",      0U,   0U, task_button,  &st_button  },
-    { "cli",         0U,   0U, task_cli,     &st_cli     },
-    { "journal", 1000000U, 0U, task_journal, &st_journal },
-    { "led",     500000U,  0U, task_led,     &st_led     }
-};
+static void vLedTask(void *arg) {
+    (void)arg;
+    TickType_t last_wake = xTaskGetTickCount();
+    bool blink = false;
+    uint8_t sec_div = 0U;
+    for (;;) {
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500));
+        uint32_t t0 = perf_now_us();
+        blink = !blink;
 
-#define TASK_COUNT (sizeof(s_tasks) / sizeof(s_tasks[0]))
+        xSemaphoreTake(mtxState, portMAX_DELAY);
+        bool is_p = helio_state.is_park;
+        uint8_t az = helio_state.out_az;
+        uint8_t el = helio_state.out_el;
+        uint16_t light = helio_state.avg_light;
+        xSemaphoreGive(mtxState);
+
+        if (!is_p) {
+            platform_leds_set(blink, false);
+        } else {
+            platform_leds_set(false, blink);
+        }
+
+        sec_div++;
+        if (sec_div >= 2U) {
+            sec_div = 0U;
+            Journal_Enqueue(platform_millis() / 1000U, az, el, light, is_p ? 'P' : 'T', 0);
+        }
+
+        if (telem_enabled) {
+            char tele[96];
+            snprintf(tele, sizeof(tele), "[%s] AZ=%03u EL=%03u LIGHT=%04u\r\n",
+                     is_p ? "PARK" : "TRCK", az, el, light);
+            platform_uart_print(tele);
+        }
+        perf_stat_add(&st_led, perf_now_us() - t0);
+    }
+}
+
+static void vDumpTask(void *arg) {
+    (void)arg;
+    for (;;) {
+        uint32_t count = 0U;
+        xTaskNotifyWait(0U, 0xFFFFFFFFU, &count, portMAX_DELAY);
+        if (count == 0U) count = 20U;
+
+        uint32_t t0 = perf_now_us();
+        platform_probe_set(2U, true); /* PB13 (D5): DUMP active */
+
+        char line[112];
+        snprintf(line, sizeof(line), "--- DUMP %lu RECORDS START ---\r\n", (unsigned long)count);
+        platform_uart_print(line);
+
+        for (uint32_t i = 0U; i < count; i++) {
+            uint16_t idx = (journal_count > 0U) ? (uint16_t)(i % journal_count) : 0U;
+            JournalEntry_t e = journal[idx];
+            bool crc_ok = heliostat_journal_verify_crc(&e);
+            snprintf(line, sizeof(line),
+                     "REC #%03lu t=%lus AZ=%03u EL=%03u LIGHT=%04u MODE=%c CRC=0x%02X(%s)\r\n",
+                     (unsigned long)(i + 1U),
+                     (unsigned long)e.timestamp_s,
+                     e.az, e.el, e.avg_light, e.mode,
+                     e.crc8, crc_ok ? "OK" : "BAD");
+            platform_uart_print(line);
+        }
+
+        platform_uart_print("--- DUMP COMPLETE ---\r\n");
+        platform_probe_set(2U, false);
+        perf_stat_add(&st_dump, perf_now_us() - t0);
+    }
+}
 
 int main(void) {
     stack_paint();
@@ -430,6 +649,7 @@ int main(void) {
     MX_SPI1_Init();
 
     perf_init();
+    os_hooks_init();
     Reset_All_Metrics();
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
@@ -439,71 +659,40 @@ int main(void) {
     heliostat_state_init(&helio_state);
     servo_gimbal_set_angles(helio_state.out_az, helio_state.out_el);
 
-    platform_uart_print("\r\nFW super-loop-v3 build " __DATE__ " " __TIME__ "\r\n");
-    platform_uart_print("HELIOSTAT LAB3 (bare-metal super loop). Type HELP\r\n");
+    platform_uart_print("\r\nFW freertos-v4 build " __DATE__ " " __TIME__ "\r\n");
+    platform_uart_print("HELIOSTAT LAB4 (FreeRTOS V11.1.0, tick 1000 Hz). Type HELP\r\n");
 
-    /* Measure baseline 40-byte UART print cost */
     uint32_t tp0 = perf_now_us();
     platform_uart_print("01234567890123456789012345678901234567\r\n");
     perf_stat_add(&st_printf_40b, perf_now_us() - tp0);
 
     Run_SelfTest();
-    Journal_Add(0U, 90U, 45U, 2048U, 'T');
+    Journal_Enqueue(0U, 90U, 45U, 2048U, 'T', 0);
+
+    /* Create FreeRTOS objects */
+    qJournal = xQueueCreate(8, sizeof(JournalEntry_t));
+    mtxUart  = xSemaphoreCreateMutex();
+    mtxI2c   = xSemaphoreCreateMutex();
+    mtxState = xSemaphoreCreateMutex();
+    configASSERT(qJournal && mtxUart && mtxI2c && mtxState);
+
+    xTaskCreate(vButtonTask,  "button",  112, NULL, 5, &hTaskBtn);
+    xTaskCreate(vImuTask,     "imu",     128, NULL, 4, &hTaskImu);
+    xTaskCreate(vTrackTask,   "track",   112, NULL, 3, &hTaskTrack);
+    xTaskCreate(vCliTask,     "cli",     192, NULL, 2, &hTaskCli);
+    xTaskCreate(vJournalTask, "journal", 112, NULL, 2, &hTaskJournal);
+    xTaskCreate(vLedTask,     "led",     112, NULL, 2, &hTaskLed);
+    xTaskCreate(vDumpTask,    "dump",    160, NULL, 1, &hTaskDump);
+
+    platform_os_bind(mtxUart, mtxI2c, hTaskCli, hTaskBtn);
+    os_print_heap();
 
     platform_uart_rx_start_it();
     Reset_All_Metrics();
-    load_window_start_us = perf_now_us();
 
-    {   /* One-shot button/EXTI state at boot; type BTN later to compare. */
-        char dbg[200];
-        platform_button_diag(dbg, sizeof(dbg));
-        platform_uart_print(dbg);
-    }
+    vTaskStartScheduler();
 
-    while (1) {
-        uint32_t t_loop_start = perf_now_us();
-        platform_probe_set(0U, true); /* PB11 (D3): main loop pass */
-
-        for (size_t i = 0U; i < TASK_COUNT; i++) {
-            uint32_t now_us = perf_now_us();
-            bool should_run = false;
-
-            if (s_tasks[i].period_us == 0U) {
-                /* Event-driven task: check if work pending */
-                if (s_tasks[i].fn == task_button) {
-                    should_run = true;
-                } else if (s_tasks[i].fn == task_cli) {
-                    should_run = true;
-                }
-            } else if ((now_us - s_tasks[i].last_run_us) >= s_tasks[i].period_us) {
-                s_tasks[i].last_run_us = now_us;
-                should_run = true;
-            }
-
-            if (should_run) {
-                uint32_t t0 = perf_now_us();
-                s_tasks[i].fn(t0);
-                uint32_t dt = perf_now_us() - t0;
-                /* Only record task stats when periodic or when event actually occurred */
-                if (s_tasks[i].period_us > 0U || dt > 15U) {
-                    perf_stat_add(s_tasks[i].stat, dt);
-                    busy_us_window += dt;
-                }
-            }
-        }
-
-        uint32_t t_loop_end = perf_now_us();
-        platform_probe_set(0U, false);
-        perf_stat_add(&st_loop, t_loop_end - t_loop_start);
-
-        uint32_t win_us = t_loop_end - load_window_start_us;
-        if (win_us >= 1000000U) {
-            last_cpu_load_pct = (busy_us_window * 100U) / win_us;
-            if (last_cpu_load_pct > 100U) last_cpu_load_pct = 100U;
-            busy_us_window = 0U;
-            load_window_start_us = t_loop_end;
-        }
-    }
+    for (;;) {}
 }
 
 void SystemClock_Config(void) {
@@ -655,9 +844,7 @@ static void MX_GPIO_Init(void) {
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
-    /* LEDs (PB1, PB2) and Logic Analyzer Probes (PB11..PB14) */
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14, GPIO_PIN_RESET);
-    /* SD Card CS (PB10) inactive HIGH */
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
 
     GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14;
@@ -666,19 +853,16 @@ static void MX_GPIO_Init(void) {
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-    /* Pushbutton btn_mode on PA8 (Nucleo D7) with internal pull-up, falling edge EXTI */
     GPIO_InitStruct.Pin = GPIO_PIN_8;
     GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
     GPIO_InitStruct.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-    /* Built-in Nucleo USER button on PC13 (active-low falling edge) */
     GPIO_InitStruct.Pin = GPIO_PIN_13;
     GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
     GPIO_InitStruct.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-    /* Drop any stale pending edge (line 8 / 13) before the IRQ is unmasked. */
     EXTI->RPR1 = (uint32_t)(GPIO_PIN_8 | GPIO_PIN_13);
     EXTI->FPR1 = (uint32_t)(GPIO_PIN_8 | GPIO_PIN_13);
 

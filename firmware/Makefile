@@ -8,6 +8,8 @@ Core/Src/main.c \
 Platform/Src/platform_bus.c \
 Platform/Src/perf.c \
 Platform/Src/platform_button.c \
+Platform/Src/os_hooks.c \
+Platform/Src/mini_stdio.c \
 Devices/Src/devices.c \
 App/Src/heliostat_app.c \
 Core/Src/stm32c0xx_it.c \
@@ -39,12 +41,16 @@ Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_tim_ex.c \
 Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c \
 Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c_ex.c \
 Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_spi.c \
-Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_spi_ex.c
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_spi_ex.c \
+Middlewares/FreeRTOS/list.c \
+Middlewares/FreeRTOS/queue.c \
+Middlewares/FreeRTOS/tasks.c \
+Middlewares/FreeRTOS/portable/GCC/ARM_CM0/port.c \
+Middlewares/FreeRTOS/portable/GCC/ARM_CM0/portasm.c \
+Middlewares/FreeRTOS/portable/MemMang/heap_4.c
 
 ASM_SOURCES = startup_stm32c031xx.s
-# Toolchain: STM32CubeIDE (macOS) if present, else arm-none-eabi-* from PATH
-# (this is what the Docker image used by the root Makefile provides).
-# Override on the command line: make PREFIX=/path/to/arm-none-eabi-
+
 CUBEIDE_PREFIX := /Applications/STM32CubeIDE.app/Contents/Eclipse/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.macosaarch64_1.0.0.202602081740/tools/bin/arm-none-eabi-
 ifneq ($(wildcard $(CUBEIDE_PREFIX)gcc),)
 PREFIX ?= $(CUBEIDE_PREFIX)
@@ -71,14 +77,16 @@ C_INCLUDES =  \
 -IDrivers/STM32C0xx_HAL_Driver/Inc/Legacy \
 -IDrivers/BSP/STM32C0xx_Nucleo \
 -IDrivers/CMSIS/Device/ST/STM32C0xx/Include \
--IDrivers/CMSIS/Include
+-IDrivers/CMSIS/Include \
+-IMiddlewares/FreeRTOS/include \
+-IMiddlewares/FreeRTOS/portable/GCC/ARM_CM0
 
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
 CFLAGS = $(MCU) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -fstack-usage -g -gdwarf-2 -MMD -MP -MF"$(@:%.o=%.d)"
 
 LDSCRIPT = STM32C031xx_FLASH.ld
 LIBS = -lc -lm -lnosys
-LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBS) -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections -Wl,--print-memory-usage
+LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBS) -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--wrap=snprintf -Wl,--wrap=vsnprintf
 
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
 
