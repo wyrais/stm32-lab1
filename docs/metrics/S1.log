@@ -1,0 +1,15 @@
+OK STATS RESET
+STAT name=imu n=1267 min_us=964 avg_us=976 max_us=982
+STAT name=track n=254 min_us=742 avg_us=752 max_us=758
+STAT name=button n=30183 min_us=23 avg_us=33 max_us=41
+STAT name=cli n=30183 min_us=21 avg_us=31 max_us=1663
+STAT name=journal n=13 min_us=229 avg_us=236 max_us=241
+STAT name=led n=26 min_us=31 avg_us=36 max_us=41
+STAT name=loop n=30183 min_us=288 avg_us=386 max_us=2166
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=1 min_us=2555 avg_us=2555 max_us=2555
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=10000 min_us=0 max_us=1176 missed=0
+LOAD pct=26 uart_dropped=0 journal_total=16
+MEM stack_used=1024 stack_total=1024 stack_free=0 journal_buf=768

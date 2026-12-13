@@ -1,0 +1,58 @@
+STAT name=imu n=1231 min_us=963 avg_us=977 max_us=982
+STAT name=track n=247 min_us=744 avg_us=754 max_us=774
+STAT name=button n=29317 min_us=23 avg_us=33 max_us=43
+STAT name=cli n=29317 min_us=22 avg_us=32 max_us=10685
+STAT name=journal n=12 min_us=235 avg_us=241 max_us=247
+STAT name=led n=24 min_us=31 avg_us=35 max_us=39
+STAT name=loop n=29317 min_us=288 avg_us=387 max_us=11019
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=7 min_us=2555 avg_us=5251 max_us=6482
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=10000 min_us=-1 max_us=8573 missed=0
+LOAD pct=26 uart_dropped=699 journal_total=33
+MEM stack_used=1024 stack_total=1024 stack_free=0 journal_buf=768
+OK STATS RESET
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+EVT t_us=31439931 name=manual_event_logged
+--- DUMP 20 RECORDS START ---
+REC #001 t=0s AZ=090 EL=045 LIGHT=2048 MODE=T CRC=0x14(OK)
+REC #002 t=1s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x0E(OK)
+REC #003 t=2s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x85(OK)
+REC #004 t=3s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xFC(OK)
+REC #005 t=4s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x94(OK)
+REC #006 t=5s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xED(OK)
+REC #007 t=6s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x66(OK)
+REC #008 t=7s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x1F(OK)
+REC #009 t=8s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xB6(OK)
+REC #010 t=9s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xCF(OK)
+REC #011 t=10s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x44(OK)
+REC #012 t=11s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x3D(OK)
+REC #013 t=12s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x55(OK)
+REC #014 t=13s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x2C(OK)
+REC #015 t=14s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xA7(OK)
+REC #016 t=15s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xDE(OK)
+REC #017 t=16s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0xF2(OK)
+REC #018 t=17s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x8B(OK)
+REC #019 t=18s AZ=090 EL=045 LIGHT=1001 MODE=T CRC=0x00(OK)
+REC #020 t=18s AZ=090 EL=045 LIGHT=1001 MODE=E CRC=0x77(OK)
+--- DUMP COMPLETE ---
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STAT name=imu n=275 min_us=968 avg_us=976 max_us=981
+STAT name=track n=56 min_us=744 avg_us=754 max_us=759
+STAT name=button n=6492 min_us=28 avg_us=33 max_us=44
+STAT name=cli n=6492 min_us=26 avg_us=74 max_us=191002
+STAT name=journal n=3 min_us=239 avg_us=241 max_us=245
+STAT name=led n=6 min_us=33 avg_us=37 max_us=39
+STAT name=loop n=6492 min_us=288 avg_us=429 max_us=191413
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=9 min_us=1744 avg_us=21421 max_us=151602
+STAT name=dump n=1 min_us=150893 avg_us=150893 max_us=150893
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=10000 min_us=0 max_us=182920 missed=1
+LOAD pct=26 uart_dropped=0 journal_total=37
+MEM stack_used=1024 stack_total=1024 stack_free=0 journal_buf=768

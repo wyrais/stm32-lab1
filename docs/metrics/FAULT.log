@@ -1,0 +1,20 @@
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+EVT t_us=49813481 name=manual_event_logged
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+EVT t_us=49830077 name=manual_event_logged
+STAT name=imu n=71 min_us=972 avg_us=977 max_us=983
+STAT name=track n=15 min_us=747 avg_us=752 max_us=756
+STAT name=button n=1670 min_us=28 avg_us=33 max_us=43
+STAT name=cli n=1670 min_us=19 avg_us=35 max_us=6890
+STAT name=journal n=1 min_us=241 avg_us=241 max_us=241
+STAT name=led n=2 min_us=37 avg_us=37 max_us=38
+STAT name=loop n=1670 min_us=289 avg_us=392 max_us=8260
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=8 min_us=1776 avg_us=5006 max_us=6122
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=5000 min_us=4999 max_us=5391 missed=30
+LOAD pct=33 uart_dropped=1068 journal_total=55
+MEM stack_used=1024 stack_total=1024 stack_free=0 journal_buf=768

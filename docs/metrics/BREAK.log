@@ -1,0 +1,76 @@
+OK STATS RESET
+OK STATS RESET
+OK IMU_PERIOD=10000 us
+STAT name=imu n=252 min_us=968 avg_us=977 max_us=987
+STAT name=track n=50 min_us=746 avg_us=752 max_us=757
+STAT name=button n=6010 min_us=24 avg_us=33 max_us=43
+STAT name=cli n=6010 min_us=22 avg_us=32 max_us=3386
+STAT name=journal n=3 min_us=235 avg_us=237 max_us=240
+STAT name=led n=6 min_us=33 avg_us=37 max_us=40
+STAT name=loop n=6010 min_us=288 avg_us=387 max_us=4699
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=2 min_us=2566 avg_us=3662 max_us=4759
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=10000 min_us=0 max_us=1152 missed=0
+LOAD pct=26 uart_dropped=0 journal_total=60
+OK STATS RESET
+OK IMU_PERIOD=5000 us
+STAT name=imu n=251 min_us=969 avg_us=978 max_us=991
+STAT name=track n=50 min_us=743 avg_us=753 max_us=758
+STAT name=button n=5969 min_us=28 avg_us=33 max_us=44
+STAT name=cli n=5969 min_us=22 avg_us=32 max_us=3165
+STAT name=journal n=2 min_us=241 avg_us=241 max_us=242
+STAT name=led n=5 min_us=32 avg_us=35 max_us=38
+STAT name=loop n=5969 min_us=289 avg_us=387 max_us=3501
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=2 min_us=2549 avg_us=3308 max_us=4068
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=5000 min_us=5000 max_us=5392 missed=108
+LOAD pct=26 uart_dropped=0 journal_total=62
+OK STATS RESET
+OK IMU_PERIOD=2000 us
+STAT name=imu n=252 min_us=969 avg_us=978 max_us=996
+STAT name=track n=50 min_us=747 avg_us=754 max_us=758
+STAT name=button n=6010 min_us=21 avg_us=33 max_us=42
+STAT name=cli n=6010 min_us=22 avg_us=32 max_us=3320
+STAT name=journal n=3 min_us=237 avg_us=242 max_us=250
+STAT name=led n=5 min_us=38 avg_us=39 max_us=41
+STAT name=loop n=6010 min_us=289 avg_us=386 max_us=4653
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=2 min_us=2567 avg_us=2904 max_us=3242
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=2000 min_us=8000 max_us=9176 missed=249
+LOAD pct=26 uart_dropped=0 journal_total=65
+OK STATS RESET
+OK IMU_PERIOD=1000 us
+STAT name=imu n=254 min_us=967 avg_us=978 max_us=982
+STAT name=track n=51 min_us=747 avg_us=753 max_us=758
+STAT name=button n=6047 min_us=23 avg_us=33 max_us=43
+STAT name=cli n=6047 min_us=19 avg_us=32 max_us=3153
+STAT name=journal n=3 min_us=234 avg_us=239 max_us=245
+STAT name=led n=5 min_us=31 avg_us=35 max_us=38
+STAT name=loop n=6047 min_us=289 avg_us=387 max_us=3476
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=2 min_us=2576 avg_us=3304 max_us=4033
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=1000 min_us=9000 max_us=10176 missed=248
+LOAD pct=26 uart_dropped=0 journal_total=68
+OK IMU_PERIOD=10000 us
+STAT name=imu n=257 min_us=967 avg_us=978 max_us=990
+STAT name=track n=52 min_us=747 avg_us=753 max_us=758
+STAT name=button n=6085 min_us=23 avg_us=33 max_us=43
+STAT name=cli n=6085 min_us=19 avg_us=45 max_us=78985
+STAT name=journal n=3 min_us=234 avg_us=239 max_us=245
+STAT name=led n=6 min_us=26 avg_us=33 max_us=38
+STAT name=loop n=6085 min_us=289 avg_us=400 max_us=79374
+STAT name=btn_latency n=0 min_us=0 avg_us=0 max_us=0
+STAT name=cmd_latency n=4 min_us=2576 avg_us=22656 max_us=79391
+STAT name=dump n=0 min_us=0 avg_us=0 max_us=0
+STAT name=printf_40B n=0 min_us=0 avg_us=0 max_us=0
+JITTER name=imu period_us=10000 min_us=22 max_us=22 missed=0
+LOAD pct=26 uart_dropped=0 journal_total=68
+MEM stack_used=1024 stack_total=1024 stack_free=0 journal_buf=768

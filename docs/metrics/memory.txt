@@ -1,0 +1,96 @@
+=== SECTION SIZES ===
+firmware/build/firmware.elf  :
+section               size        addr
+.isr_vector            192   134217728
+.text                22964   134217920
+.rodata               1852   134240884
+.ARM.extab               0   134242736
+.ARM                     8   134242736
+.preinit_array           0   134242744
+.init_array              4   134242744
+.fini_array              4   134242748
+.data                  228   536870912
+.bss                  2344   536871144
+._user_heap_stack     1536   536873488
+.ARM.attributes         40           0
+.comment                67           0
+.debug_info         151289           0
+.debug_abbrev        16668           0
+.debug_loc          111918           0
+.debug_aranges        5232           0
+.debug_ranges         8232           0
+.debug_line         116115           0
+.debug_str           26064           0
+.debug_frame         16944           0
+Total               481701
+
+
+=== TOP OBJECT MODULES ===
+    762	      0	      0	    762	    2fa	firmware/build/stm32c0xx_hal_exti.o
+    764	      0	      0	    764	    2fc	firmware/build/stm32c0xx_hal_rcc_ex.o
+    944	      0	      0	    944	    3b0	firmware/build/stm32c0xx_hal_flash_ex.o
+   1008	      0	      0	   1008	    3f0	firmware/build/stm32c0xx_hal_msp.o
+   1084	      4	    146	   1234	    4d2	firmware/build/platform_bus.o
+   1332	      0	      0	   1332	    534	firmware/build/stm32c0xx_hal_uart_ex.o
+   1480	      0	      0	   1480	    5c8	firmware/build/stm32c0xx_hal_dma.o
+   1612	      0	      0	   1612	    64c	firmware/build/stm32c0xx_hal_rcc.o
+   3950	      0	      0	   3950	    f6e	firmware/build/stm32c0xx_hal_tim_ex.o
+   4222	      0	      0	   4222	   107e	firmware/build/stm32c0xx_hal_adc.o
+   6706	      0	      0	   6706	   1a32	firmware/build/stm32c0xx_hal_spi.o
+   4938	    132	   1804	   6874	   1ada	firmware/build/main.o
+   8637	      0	      0	   8637	   21bd	firmware/build/stm32c0xx_hal_uart.o
+  11258	      0	      0	  11258	   2bfa	firmware/build/stm32c0xx_hal_tim.o
+  12738	      0	      0	  12738	   31c2	firmware/build/stm32c0xx_hal_i2c.o
+=== TOP RAM SYMBOLS (.bss/.data) ===
+536871304 00000024 b st_loop
+536871208 00000024 b st_printf_40b
+536871424 00000024 b st_track
+536871481 00000064 b cli_buf
+536871064 00000076 D _impure_data
+536872628 00000076 B htim3
+536872804 00000084 B hi2c1
+536872888 00000100 B hadc1
+536872704 00000100 B hspi1
+536870912 00000120 d s_tasks
+536873012 00000128 b s_rx_ring
+536872480 00000148 B huart1
+536872332 00000148 B huart2
+536873160 00000312 B __sf
+536871556 00000768 b journal
+=== TOP FLASH SYMBOLS (.text/.rodata) ===
+134227100 00000372 T HAL_GPIO_Init
+134227656 00000388 T UART_SetConfig
+134218412 00000408 T __udivmoddi4
+134236656 00000500 T _svfiprintf_r
+134236656 00000500 T _svfprintf_r
+134239328 00000504 T _scanf_i
+134238596 00000536 T _printf_i
+134229016 00000544 T HAL_ADC_Init
+134235316 00000556 T HAL_SPI_TransmitReceive
+134229760 00000584 T HAL_ADC_ConfigChannel
+134225708 00000620 T HAL_RCC_OscConfig
+134237340 00000708 T __ssvfiscanf_r
+134237340 00000708 T __ssvfscanf_r
+134219828 00001104 t CLI_ProcessCommand.constprop.0
+134221164 00001312 T main
+=== STATIC STACK USAGE (.su) ===
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c:2981:19:HAL_I2C_Mem_Write_DMA	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c:3127:19:HAL_I2C_Mem_Read_DMA	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c:3543:19:HAL_I2C_Master_Seq_Transmit_DMA	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_rcc.c:862:6:HAL_RCC_MCOConfig	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_spi.c:1007:19:HAL_SPI_Receive	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_uart.c:1124:19:HAL_UART_Transmit	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_uart.c:1238:19:HAL_UART_Receive	48	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c:3273:19:HAL_I2C_IsDeviceReady	56	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_i2c.c:3829:19:HAL_I2C_Master_Seq_Receive_DMA	56	static
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_tim_ex.c:151:19:HAL_TIMEx_HallSensor_Init	56	static
+Core/Src/main.c:494:6:SystemClock_Config	64	static,ignoring_inline_asm
+Drivers/STM32C0xx_HAL_Driver/Src/stm32c0xx_hal_tim.c:4424:19:HAL_TIM_OnePulse_ConfigChannel	64	static
+Core/Src/stm32c0xx_hal_msp.c:109:6:HAL_I2C_MspInit	72	static
+Core/Src/stm32c0xx_hal_msp.c:276:6:HAL_UART_MspInit	72	static
+Core/Src/stm32c0xx_hal_msp.c:30:6:HAL_ADC_MspInit	80	static
+Core/Src/main.c:328:13:task_button	120	static
+Core/Src/main.c:379:13:task_led	152	static
+Core/Src/main.c:120:13:Print_Stat_Line	160	static
+Core/Src/main.c:225:13:CLI_ProcessCommand.constprop	224	static
+Core/Src/main.c:408:5:main	224	static,ignoring_inline_asm

@@ -1,4 +1,3 @@
-
 {
   "version": 1,
   "author": "Oleksandra Odyniuk",
@@ -72,6 +71,16 @@
       }
     },
     {
+      "type": "wokwi-pushbutton",
+      "id": "btn_mode",
+      "top": -90,
+      "left": 160,
+      "attrs": {
+        "color": "blue",
+        "label": "MODE"
+      }
+    },
+    {
       "type": "wokwi-mpu6050",
       "id": "mpu1",
       "top": -220,
@@ -124,6 +133,9 @@
     ["nucleo:PB2", "led_park:A", "yellow", ["v-20"]],
     ["nucleo:GND.3", "led_park:C", "black", ["v-10"]],
 
+    ["nucleo:D7", "btn_mode:1.l", "blue", ["v-20"]],
+    ["nucleo:GND.3", "btn_mode:2.r", "black", ["v-10"]],
+
     ["nucleo:3V3", "mpu1:VCC", "red", ["h-40", "v-290"]],
     ["nucleo:GND.1", "mpu1:GND", "black", ["h-30", "v-280"]],
 
@@ -144,11 +156,11 @@
     ["nucleo:GND.3", "logic1:GND", "black", ["h100", "v340"]],
     ["nucleo:D15", "logic1:D0", "blue", ["h120", "v310"]],
     ["nucleo:D14", "logic1:D1", "cyan", ["h130", "v320"]],
-    ["nucleo:PB3", "logic1:D2", "gold", ["h140", "v200"]],
-    ["nucleo:PB5", "logic1:D3", "dodgerblue", ["h150", "v210"]],
-    ["nucleo:PB10", "logic1:D4", "magenta", ["h160", "v220"]],
-    ["nucleo:D12", "logic1:D5", "purple", ["h170", "v230"]],
-    ["nucleo:PA2", "logic1:D6", "gray", ["h180", "v240"]],
-    ["nucleo:PB11", "logic1:D7", "white", ["h190", "v250"]]
+    ["nucleo:D7", "logic1:D2", "dodgerblue", ["h140", "v200"]],
+    ["nucleo:PB11", "logic1:D3", "gold", ["h150", "v210"]],
+    ["nucleo:PB12", "logic1:D4", "limegreen", ["h160", "v220"]],
+    ["nucleo:PB13", "logic1:D5", "magenta", ["h170", "v230"]],
+    ["nucleo:PB14", "logic1:D6", "purple", ["h180", "v240"]],
+    ["nucleo:PA2", "logic1:D7", "gray", ["h190", "v250"]]
   ]
 }

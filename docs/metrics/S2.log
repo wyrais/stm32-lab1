@@ -1,0 +1,7 @@
+OK STATS RESET
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+EVT t_us=18072031 name=manual_event_logged
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
+EVT t_us=26222883 name=manual_event_logged
+STATUS mode=TRCK az=90 el=45 light=1001 fault=0
