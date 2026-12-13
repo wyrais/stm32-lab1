@@ -1,4 +1,5 @@
 #include "platform_bus.h"
+#include "perf.h"
 #include "main.h"
 #include <string.h>
 
@@ -8,15 +9,54 @@ extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim3;
 extern UART_HandleTypeDef huart2;
 
+#define UART_RX_RING_SIZE 128U
+
+static volatile uint8_t s_rx_ring[UART_RX_RING_SIZE];
+static volatile uint16_t s_rx_head = 0U;
+static volatile uint16_t s_rx_tail = 0U;
+static volatile uint32_t s_rx_dropped = 0U;
+
+static bool s_i2c_fault_sim = false;
+static uint32_t s_i2c_timeout_ms = 100U;
+
+void platform_i2c_set_fault(bool enabled, uint32_t timeout_ms) {
+    s_i2c_fault_sim = enabled;
+    if (timeout_ms > 0U) {
+        s_i2c_timeout_ms = timeout_ms;
+    }
+}
+
+bool platform_i2c_get_fault(void) {
+    return s_i2c_fault_sim;
+}
+
+uint32_t platform_i2c_get_timeout_ms(void) {
+    return s_i2c_timeout_ms;
+}
+
 bool platform_i2c_read_regs(uint8_t dev_addr7, uint8_t reg, uint8_t *buf, uint16_t len) {
-    uint16_t addr8 = (uint16_t)(dev_addr7 << 1);
-    if (HAL_I2C_Master_Transmit(&hi2c1, addr8, &reg, 1, 100) != HAL_OK) {
+    uint8_t effective_addr = s_i2c_fault_sim ? 0x69U : dev_addr7;
+    uint16_t addr8 = (uint16_t)(effective_addr << 1);
+
+    if (s_i2c_fault_sim) {
+        /* Simulate bus hang / NACK wait bounded by s_i2c_timeout_ms */
+        (void)HAL_I2C_Master_Transmit(&hi2c1, addr8, &reg, 1, s_i2c_timeout_ms);
+        HAL_Delay(s_i2c_timeout_ms);
         return false;
     }
-    return HAL_I2C_Master_Receive(&hi2c1, addr8, buf, len, 100) == HAL_OK;
+
+    if (HAL_I2C_Master_Transmit(&hi2c1, addr8, &reg, 1, s_i2c_timeout_ms) != HAL_OK) {
+        return false;
+    }
+    return HAL_I2C_Master_Receive(&hi2c1, addr8, buf, len, s_i2c_timeout_ms) == HAL_OK;
 }
 
 bool platform_i2c_write_reg(uint8_t dev_addr7, uint8_t reg, uint8_t value) {
+    if (s_i2c_fault_sim) {
+        HAL_Delay(s_i2c_timeout_ms);
+        return false;
+    }
+
     uint16_t addr8 = (uint16_t)(dev_addr7 << 1);
     uint32_t t0 = HAL_GetTick();
     uint8_t ok = 1;
@@ -34,7 +74,7 @@ bool platform_i2c_write_reg(uint8_t dev_addr7, uint8_t reg, uint8_t value) {
         HAL_Delay(2);
         t0 = HAL_GetTick();
         while ((I2C1->ISR & (I2C_ISR_TXIS | I2C_ISR_TXE)) == 0U) {
-            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > 100U)) {
+            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > s_i2c_timeout_ms)) {
                 ok = 0; break;
             }
         }
@@ -43,7 +83,7 @@ bool platform_i2c_write_reg(uint8_t dev_addr7, uint8_t reg, uint8_t value) {
         I2C1->TXDR = value;
         t0 = HAL_GetTick();
         while ((I2C1->ISR & I2C_ISR_STOPF) == 0U) {
-            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > 100U)) {
+            if (((I2C1->ISR & I2C_ISR_NACKF) != 0U) || ((HAL_GetTick() - t0) > s_i2c_timeout_ms)) {
                 ok = 0; break;
             }
         }
@@ -90,12 +130,10 @@ static uint16_t read_adc_single(uint32_t channel) {
 }
 
 bool platform_adc_read_4ch(uint16_t out_vals[4]) {
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_SET);
     out_vals[0] = read_adc_single(ADC_CHANNEL_0);
     out_vals[1] = read_adc_single(ADC_CHANNEL_1);
     out_vals[2] = read_adc_single(ADC_CHANNEL_4);
     out_vals[3] = read_adc_single(ADC_CHANNEL_17);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
     return true;
 }
 
@@ -110,9 +148,71 @@ void platform_leds_set(bool green_on, bool yellow_on) {
 }
 
 void platform_uart_print(const char *str) {
-    HAL_UART_Transmit(&huart2, (uint8_t *)str, (uint16_t)strlen(str), 100);
+    HAL_UART_Transmit(&huart2, (uint8_t *)str, (uint16_t)strlen(str), 250);
 }
 
 uint32_t platform_millis(void) {
     return HAL_GetTick();
+}
+
+void platform_uart_rx_start_it(void) {
+    /* Enable RXNE interrupt directly for minimal ISR overhead */
+    __HAL_UART_CLEAR_OREFLAG(&huart2);
+    SET_BIT(huart2.Instance->CR1, USART_CR1_RXNEIE_RXFNEIE);
+    HAL_NVIC_SetPriority(USART2_IRQn, 1, 0);
+    HAL_NVIC_EnableIRQ(USART2_IRQn);
+}
+
+void platform_isr_uart2_rx(void) {
+    uint32_t isr = huart2.Instance->ISR;
+    if ((isr & USART_ISR_ORE) != 0U) {
+        __HAL_UART_CLEAR_OREFLAG(&huart2);
+    }
+    while ((huart2.Instance->ISR & USART_ISR_RXNE_RXFNE) != 0U) {
+        uint8_t b = (uint8_t)(huart2.Instance->RDR & 0xFFU);
+        uint16_t next = (uint16_t)((s_rx_head + 1U) % UART_RX_RING_SIZE);
+        if (next == s_rx_tail) {
+            s_rx_dropped++;
+        } else {
+            s_rx_ring[s_rx_head] = b;
+            s_rx_head = next;
+        }
+    }
+}
+
+bool platform_uart_rx_pop(uint8_t *out_byte) {
+    if (s_rx_head == s_rx_tail) {
+        return false;
+    }
+    *out_byte = s_rx_ring[s_rx_tail];
+    s_rx_tail = (uint16_t)((s_rx_tail + 1U) % UART_RX_RING_SIZE);
+    return true;
+}
+
+uint32_t platform_uart_rx_dropped(void) {
+    return s_rx_dropped;
+}
+
+void platform_uart_rx_reset_stats(void) {
+    __disable_irq();
+    s_rx_head = 0U;
+    s_rx_tail = 0U;
+    s_rx_dropped = 0U;
+    __enable_irq();
+}
+
+void platform_probe_set(uint8_t probe_idx, bool high) {
+    uint16_t pin = 0U;
+    switch (probe_idx) {
+        case 0U: pin = GPIO_PIN_11; break; /* D3: main loop */
+        case 1U: pin = GPIO_PIN_12; break; /* D4: imu task */
+        case 2U: pin = GPIO_PIN_13; break; /* D5: long DUMP op */
+        case 3U: pin = GPIO_PIN_14; break; /* D6: button reaction */
+        default: return;
+    }
+    if (high) {
+        GPIOB->BSRR = (uint32_t)pin;
+    } else {
+        GPIOB->BSRR = ((uint32_t)pin << 16);
+    }
 }

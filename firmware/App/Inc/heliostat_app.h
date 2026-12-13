@@ -21,8 +21,20 @@ typedef struct {
     bool force_park;
 } HeliostatConfig_t;
 
+typedef struct {
+    uint32_t timestamp_s;
+    uint8_t az;
+    uint8_t el;
+    uint16_t avg_light;
+    char mode;
+    uint8_t crc8;
+} JournalEntry_t;
+
 void heliostat_state_init(HeliostatState_t *st);
 void heliostat_step(HeliostatState_t *st, const HeliostatConfig_t *cfg,
                     uint16_t tl, uint16_t tr, uint16_t bl, uint16_t br);
+
+uint8_t heliostat_journal_calc_crc(const JournalEntry_t *entry);
+bool heliostat_journal_verify_crc(const JournalEntry_t *entry);
 
 #endif

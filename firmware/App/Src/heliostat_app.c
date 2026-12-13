@@ -57,3 +57,33 @@ void heliostat_step(HeliostatState_t *st, const HeliostatConfig_t *cfg,
     st->out_az = (uint8_t)raw_az;
     st->out_el = (uint8_t)raw_el;
 }
+
+static uint8_t crc8_update(uint8_t crc, uint8_t data) {
+    crc ^= data;
+    for (uint8_t i = 0U; i < 8U; i++) {
+        if ((crc & 0x80U) != 0U) {
+            crc = (uint8_t)((crc << 1) ^ 0x07U);
+        } else {
+            crc <<= 1;
+        }
+    }
+    return crc;
+}
+
+uint8_t heliostat_journal_calc_crc(const JournalEntry_t *e) {
+    uint8_t crc = 0x00U;
+    crc = crc8_update(crc, (uint8_t)(e->timestamp_s & 0xFFU));
+    crc = crc8_update(crc, (uint8_t)((e->timestamp_s >> 8) & 0xFFU));
+    crc = crc8_update(crc, (uint8_t)((e->timestamp_s >> 16) & 0xFFU));
+    crc = crc8_update(crc, (uint8_t)((e->timestamp_s >> 24) & 0xFFU));
+    crc = crc8_update(crc, e->az);
+    crc = crc8_update(crc, e->el);
+    crc = crc8_update(crc, (uint8_t)(e->avg_light & 0xFFU));
+    crc = crc8_update(crc, (uint8_t)((e->avg_light >> 8) & 0xFFU));
+    crc = crc8_update(crc, (uint8_t)e->mode);
+    return crc;
+}
+
+bool heliostat_journal_verify_crc(const JournalEntry_t *e) {
+    return heliostat_journal_calc_crc(e) == e->crc8;
+}
